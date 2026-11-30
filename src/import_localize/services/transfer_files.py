@@ -66,9 +66,9 @@ def parse_asset_filename(path: str | Path) -> str:
 
 def _label_code(label: str, expected: str) -> str:
     name = label.strip().casefold()
-    # Unity also uses this display name for its mainland Chinese locale.
+    # Unity uses script names for the mainland China and Taiwan locales.
     # Resolve the name in context; explicit locale codes remain exact.
-    if name == "chinese (simplified)" and expected == "zh-cn":
+    if (name, expected) in {("chinese (simplified)", "zh-cn"), ("chinese (traditional)", "zh-tw")}:
         return expected
     if name in _REGIONAL_NAMES:
         return _REGIONAL_NAMES[name]

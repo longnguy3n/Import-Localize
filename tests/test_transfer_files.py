@@ -46,6 +46,8 @@ def test_ambiguous_or_malformed_names_are_identified_not_selected(tmp_path):
     ("zh-Hant-TW", "zh_Hant_TW"), ("Spanish [es-419]", "es-419"), ("id", "id"),
     ("Chinese (Simplified)", "zh-CN"), ("Chinese (Simplified) [ZH_cn]", "zh-cn"),
     ("Chinese (Simplified)", "zh-Hans"),
+    ("Chinese (Traditional)", "zh-TW"), ("Chinese (Traditional) [ZH_tw]", "zh-tw"),
+    ("Chinese (Traditional)", "zh-Hant"),
 ])
 def test_header_checks_the_precise_language(header, code):
     validate_csv_header(["Key", "Type", "Desc", header], code)
@@ -78,3 +80,9 @@ def test_simplified_display_name_does_not_merge_chinese_targets(header):
         validate_csv_header(["Key", header], "zh-CN")
     with pytest.raises(TransferFileError):
         validate_asset_language("locale_zh-CN.asset", [{"Name": "Chinese (Simplified)", "Code": "zh-Hans"}])
+
+
+@pytest.mark.parametrize("header", ["Chinese (Simplified)", "zh-Hant", "Chinese (Traditional) [zh-CN]"])
+def test_taiwan_requires_its_own_target(header):
+    with pytest.raises(TransferFileError):
+        validate_csv_header(["Key", header], "zh-TW")

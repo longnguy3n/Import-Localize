@@ -79,20 +79,21 @@ def test_direct_download_applies_reviewed_snapshot_and_backup(world, tmp_path):
     assert state.reads == [8] and not state.writes
 
 
-def test_unity_simplified_chinese_round_trip_keeps_regional_code(world, tmp_path):
+@pytest.mark.parametrize(("label", "code"), [("Chinese (Simplified)", "zh-CN"), ("Chinese (Traditional)", "zh-TW")])
+def test_unity_chinese_round_trip_keeps_regional_code(world, tmp_path, label, code):
     state, _ = world
-    asset = tmp_path / "locale_zh-CN.asset"
-    asset.write_text(ASSET.replace("Name: English", "Name: Chinese (Simplified)").replace("Code: en", "Code: zh-CN"), encoding="utf-8")
+    asset = tmp_path / f"locale_{code}.asset"
+    asset.write_text(ASSET.replace("Name: English", f"Name: {label}").replace("Code: en", f"Code: {code}"), encoding="utf-8")
     upload = direct.prepare_transfer("upload", "url", [asset])
-    assert upload.pairs[0].tab_name == "upload_zh-CN"
+    assert upload.pairs[0].tab_name == f"upload_{code}"
     direct.apply_transfer(upload, tmp_path / "backups")
-    state.tabs = [SimpleNamespace(id=7, title="export_zh-CN")]
-    state.payloads[7] = "Key,Type,Desc,Chinese (Simplified)\n001,Text,,你好\n".encode()
+    state.tabs = [SimpleNamespace(id=7, title=f"export_{code}")]
+    state.payloads[7] = f"Key,Type,Desc,{label}\n001,Text,,你好\n".encode()
     download = direct.prepare_transfer("download", "url", [asset])
     direct.apply_transfer(download, tmp_path / "backups")
     result = read_asset(asset)
-    assert result.languages[0]["Name"] == "Chinese (Simplified)"
-    assert result.languages[0]["Code"] == "zh-CN"
+    assert result.languages[0]["Name"] == label
+    assert result.languages[0]["Code"] == code
     assert result.terms[0]["Languages"] == ["你好"]
 
 
