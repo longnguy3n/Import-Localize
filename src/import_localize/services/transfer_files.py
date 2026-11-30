@@ -64,8 +64,12 @@ def parse_asset_filename(path: str | Path) -> str:
         raise TransferFileError(f"{path.name}: {exc}") from exc
 
 
-def _label_code(label: str) -> str:
-    name = label.casefold()
+def _label_code(label: str, expected: str) -> str:
+    name = label.strip().casefold()
+    # Unity also uses this display name for its mainland Chinese locale.
+    # Resolve the name in context; explicit locale codes remain exact.
+    if name == "chinese (simplified)" and expected == "zh-cn":
+        return expected
     if name in _REGIONAL_NAMES:
         return _REGIONAL_NAMES[name]
     if _CODE.fullmatch(label):
@@ -87,7 +91,7 @@ def validate_asset_language(path: str | Path, languages: list[dict]) -> str:
     if code != expected:
         raise TransferFileError(f"{name}: tên file mang mã {expected}, còn mLanguages.Code là {code}.")
     label = language.get("Name", "")
-    label_code = _label_code(label)
+    label_code = _label_code(label, code)
     if label_code and not _label_agrees_with_code(label_code, code):
         raise TransferFileError(f"{name}: tên ngôn ngữ '{label}' không khớp mLanguages.Code '{code}'.")
     return code
@@ -113,11 +117,11 @@ def validate_csv_header(header, code: str, source_name: str = "", *, language_na
     match = re.fullmatch(r"(.*?)\s*\[([^\[\]]+)\]", label)
     if match:
         declared = normalize_code(match[2])
-        label_code = _label_code(match[1].strip())
+        label_code = _label_code(match[1].strip(), declared)
         if label_code and not _label_agrees_with_code(label_code, declared):
             raise TransferFileError(f"{origin}: tên và mã ngôn ngữ trong cột '{label}' không khớp nhau.")
     else:
-        declared = _label_code(label)
+        declared = _label_code(label, expected)
         if not declared and language_name and label.casefold() == language_name.strip().casefold():
             declared = expected
     if declared != expected:
