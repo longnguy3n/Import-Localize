@@ -323,7 +323,7 @@ def _replace_section(asset: LocaleAsset, name: str, items: list[dict], newline: 
     return (header if old_records else new_header) + "".join(result)
 
 
-def import_change(asset: LocaleAsset, rows: list[list[str]], *, matched_language=None) -> FileChange:
+def import_change(asset: LocaleAsset, rows: list[list[str]], *, matched_language=None, clear_descriptions=False) -> FileChange:
     metadata, columns = _columns(rows[0], asset, matched_language=matched_language)
     terms, repeated, normalized = {}, 0, 0
     for number, row in enumerate(rows[1:], 2):
@@ -348,7 +348,7 @@ def import_change(asset: LocaleAsset, rows: list[list[str]], *, matched_language
             # I2 GetTermType searches through Object (Video falls back to Text).
             value = row[metadata["type"]].casefold()
             term["TermType"] = next((i for i, t in enumerate(TERM_TYPES[:-1]) if t.casefold() == value), 0)
-        if "desc" in metadata:
+        if not clear_descriptions and "desc" in metadata:
             term["Description"] = row[metadata["desc"]]
         for index, (column, _) in enumerate(columns):
             value = row[column]

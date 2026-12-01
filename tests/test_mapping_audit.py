@@ -126,6 +126,36 @@ def test_variants_are_review_not_automatic_wrong(tmp_path, data):
     assert not report.wrong_keys and report.issues[0].status == "review"
 
 
+def test_retained_english_in_japanese_relic_descriptions(tmp_path, data):
+    item = entry("relic", "Binding Stone", "Đá Ràng Buộc", "Pedra")
+    item["translations"]["ja"] = "束縛石"
+    item["aliases"]["en"] = ["Binding Rock"]
+    data["entries"] = [item]
+    data["locales"].append("ja")
+    cases = {
+        "copied": "新しいBinding Stoneを獲得。",
+        "alias": "Binding Rockを獲得。",
+        "translated": "新しい束縛石を獲得。",
+        "both": "束縛石（Binding Stone）を獲得。",
+        "paraphrase": "敵を拘束する石を獲得。",
+        "protected": "<sprite name='Binding Stone'>{Binding Rock}を獲得。",
+        "partial": "Binding Stonesを獲得。",
+    }
+    rows = [["Key", "English", "Japanese"], *[
+        [f"relic_{key}_desc", "Gain a Binding Stone (Binding Rock).", target] for key, target in cases.items()]]
+    report = run(tmp_path, data, rows)
+    assert not report.errors
+    issues = {i.key: i for i in report.issues if i.locale == "ja"}
+    assert {k: i.status for k, i in issues.items()} == {
+        "relic_copied_desc": "wrong", "relic_alias_desc": "wrong", "relic_paraphrase_desc": "review",
+        "relic_protected_desc": "review", "relic_partial_desc": "review"}
+    copied = issues["relic_copied_desc"]
+    assert not copied.whole_label and "Binding Stone" in copied.reason and "束縛石" in copied.reason
+    item["context_required"] = True
+    report = run(tmp_path, data, rows)
+    assert not report.wrong_keys
+
+
 def test_monolingual_pairs_match_family_and_exact_key(tmp_path, data):
     mapping = tmp_path / "mapping.json"
     mapping.write_text(json.dumps(data), encoding="utf-8")

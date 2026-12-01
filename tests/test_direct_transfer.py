@@ -68,13 +68,21 @@ def test_direct_download_applies_reviewed_snapshot_and_backup(world, tmp_path):
     state.payloads[8] = data
     plan = direct.prepare_transfer("download", "url", [asset])
     assert plan.pairs[0].stats == plan.files.changes[0].stats
+    change = next(d for d in plan.pairs[0].stats.details if d.key == "001")
+    assert change.before[0]["Desc"] == "old description"
+    assert change.after[0]["Desc"] == ""
     assert asset.read_bytes() == original and not list(tmp_path.glob("*.csv"))
     csv_path = tmp_path / "Demo - export_en.csv"
     csv_path.write_bytes(data)
-    expected = prepare_import_pairs([csv_path], [asset], ",").changes[0].after
+    csv_change = prepare_import_pairs([csv_path], [asset], ",").changes[0]
+    assert next(d for d in csv_change.stats.details if d.key == "001").after[0]["Desc"] == "note"
     state.payloads[8] = b"changed after preview"
     backup = direct.apply_transfer(plan, tmp_path / "backups")
-    assert asset.read_bytes() == expected
+    assert asset.read_bytes() == plan.files.changes[0].after
+    term, = read_asset(asset).terms
+    assert not term["Description"]
+    assert term["Languages"] == [change.after[0]["en"]]
+    assert "Xin chào {0}" in term["Languages"][0]
     assert next(backup.glob("*.bak")).read_bytes() == original
     assert state.reads == [8] and not state.writes
 

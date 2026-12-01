@@ -35,8 +35,23 @@ def _visible(text):
     return normalize(PROTECTED.sub(" ", text))
 
 
-def _contains(text, term):
-    pattern = re.compile(r"(?<!\w)" + re.escape(normalize(term)) + r"(?!\w)")
+CJK_LETTERS = r"\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f\U00020000-\U0002fa1f"
+
+
+@lru_cache(maxsize=8192)
+def _target_pattern(term, locale):
+    if locale in ("ja", "zh-CN", "zh-TW"):
+        # Kana and Han usually have no spaces between words. A Latin name may
+        # touch a particle, but must still be distinct from a longer Latin word.
+        word = rf"[^\W{CJK_LETTERS}]"
+        left = "" if re.fullmatch(f"[{CJK_LETTERS}]", term[0]) else f"(?<!{word})"
+        right = "" if re.fullmatch(f"[{CJK_LETTERS}]", term[-1]) else f"(?!{word})"
+        return re.compile(left + re.escape(term) + right)
+    return re.compile(r"(?<!\w)" + re.escape(term) + r"(?!\w)")
+
+
+def _contains(text, term, locale):
+    pattern = _target_pattern(normalize(term), locale)
     return any(pattern.search(chunk) for chunk in _chunks(text))
 
 
@@ -273,7 +288,7 @@ def _audit_cell(index, row, locale, actual, source_locale, source, source_proble
         return [], False, False
 
     issues, checked = [], False
-    seen = set()
+    matched_forms = defaultdict(list)
     for matched, candidates in found:
         if override and hints and source_locale == "en" and any(
                 r["value"] in row.key and normalize(r["value"].replace("_", " ")) == matched
@@ -281,32 +296,31 @@ def _audit_cell(index, row, locale, actual, source_locale, source, source_proble
             candidates = hints
         contextual = candidates & hints
         chosen = contextual or candidates
+        matched_forms[frozenset(chosen)].append(matched)
+    for chosen, forms in matched_forms.items():
+        matched = forms[0]
         if any(locale not in index.by_id[i]["translations"] for i in chosen):
             issues.append(("review", "", f"Mapping chưa đủ bản dịch chuẩn {locale} cho “{matched or source}”."))
             continue
         options = list(dict.fromkeys(index.by_id[i]["translations"][locale] + (suffix if label else "") for i in sorted(chosen)))
         expected = " | ".join(options)
         source_term = source if label else matched
-        signature = tuple(sorted(chosen))
-        if signature in seen:
-            continue
-        seen.add(signature)
         checked = True
-        if len(chosen) != 1 or (any(index.by_id[i]["context_required"] for i in chosen) and not contextual):
-            present = [term for term in options if (_visible(actual) == normalize(term) if label else _contains(actual, term))]
+        if len(chosen) != 1 or (any(index.by_id[i]["context_required"] for i in chosen) and not chosen & hints):
+            present = [term for term in options if (_visible(actual) == normalize(term) if label else _contains(actual, term, locale))]
             evidence = ("Bản dịch khớp “" + "”, “".join(present) + "”" if present
                         else "Bản dịch chưa khớp phương án nào")
             issues.append(("review", expected, f"Nguồn “{source_term}”. {evidence}. Cần ngữ cảnh để xác nhận nghĩa."))
             continue
         entry = index.by_id[next(iter(chosen))]
         expected = entry["translations"][locale] + (suffix if label else "")
-        correct = _visible(actual) == normalize(expected) if label else _contains(actual, expected)
-        variants = [v for v in entry["variants"] if v["locale"] == locale and _contains(actual, v["text"])]
-        rejected = [r for r in entry["rejected"] if r["locale"] == locale and any(_contains(actual, f) for f in r["forms"])]
+        correct = _visible(actual) == normalize(expected) if label else _contains(actual, expected, locale)
+        variants = [v for v in entry["variants"] if v["locale"] == locale and _contains(actual, v["text"], locale)]
+        rejected = [r for r in entry["rejected"] if r["locale"] == locale and any(_contains(actual, f, locale) for f in r["forms"])]
         if rejected:
             definite = any(not r["condition"] for r in rejected)
             matches = [f"“{form}”" + (f" ({r['condition']})" if r["condition"] else "")
-                       for r in rejected for form in r["forms"] if _contains(actual, form)]
+                       for r in rejected for form in r["forms"] if _contains(actual, form, locale)]
             issues.append(("wrong" if definite else "review", expected,
                            f"Nguồn “{source_term}”. Bản dịch dùng dạng bị loại: " + ", ".join(matches)))
         elif correct:
@@ -319,7 +333,13 @@ def _audit_cell(index, row, locale, actual, source_locale, source, source_proble
         elif label:
             issues.append(("wrong", expected, f"Nguồn “{source_term}”. Nhãn hiện tại “{actual}” khác nhãn chuẩn “{expected}”."))
         else:
-            aliases = [form for form in entry["aliases"].get(locale, []) if _contains(actual, form)]
+            if source_locale == "en" and locale != "en":
+                english_names = [entry["translations"]["en"], *entry["aliases"].get("en", [])]
+                retained = next((name for name in english_names if normalize(name) in forms and _contains(actual, name, locale)), None)
+                if retained:
+                    issues.append(("wrong", expected, f"Bản dịch còn tên tiếng Anh “{retained}” và thiếu tên chuẩn {locale} “{expected}”."))
+                    continue
+            aliases = [form for form in entry["aliases"].get(locale, []) if _contains(actual, form, locale)]
             observed = " Tìm thấy cách viết “" + "”, “".join(aliases) + "”." if aliases else ""
             issues.append(("review", expected, f"Nguồn có “{source_term}”. Chưa tìm thấy “{expected}” trong bản dịch."
                            + observed + " Cần kiểm tra cách diễn đạt trong câu."))

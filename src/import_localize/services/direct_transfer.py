@@ -105,11 +105,11 @@ def prepare_transfer(direction, spreadsheet_url: str, asset_paths: list[Path], *
                 validate_csv_header(rows[0], key, name, language_name=asset.languages[0]["Name"])
             except TransferFileError as exc:
                 raise UnityLocaleError(str(exc)) from exc
-            change = import_change(asset, rows, matched_language=asset.languages[0])
+            change = import_change(asset, rows, matched_language=asset.languages[0], clear_descriptions=True)
             plan.files.changes.append(change)
             stats = change.stats
             count = len(rows) - 1
-            summary = "\n".join((change.summary, *change.warnings))
+            summary = "\n".join((change.summary, "Xóa Desc của tất cả key khi ghi vào Unity.", *change.warnings))
             plan.pairs.append(TransferPair(asset.path, name, count, summary, tab.id, stats))
         sheets._progress(progress_callback, i * 100 // len(asset_paths), f"Đã xem trước {name}")
     if direction == "upload":
