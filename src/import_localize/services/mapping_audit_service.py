@@ -12,12 +12,14 @@ import unicodedata
 from collections import defaultdict
 from concurrent.futures import CancelledError
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 from import_localize.app.paths import ASSETS_DIR
 from .audit_csv_source import audit_reader
+from .desc_annotations import locales_for_table
 
-LOCALES = ("en", "vi", "pt-BR")
+CORE_LOCALES = ("en", "vi", "pt-BR")
 PROTECTED = re.compile(r"<[^>]*>|\{[^{}]*\}|(?<!\w)[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+(?!\w)")
 
 
@@ -116,16 +118,23 @@ def load_mapping(path: Path) -> dict:
     ids = [e["id"] for e in data["entries"]]
     if len(ids) != len(set(ids)):
         raise ValueError("Mapping chứa ID trùng")
-    triples = set()
+    locales = set(data["locales"])
+    if not locales.issuperset(CORE_LOCALES):
+        raise ValueError("mapping.locales: thiếu en, vi hoặc pt-BR")
+    translation_sets = set()
     for entry in data["entries"]:
-        triple = tuple(entry["translations"][l] for l in LOCALES)
-        if triple in triples:
+        translations = entry["translations"]
+        used = set(translations) | entry["aliases"].keys() | {v["locale"] for v in entry["variants"] + entry["rejected"]}
+        if not used <= locales:
+            raise ValueError(f"{entry['id']}: ngôn ngữ chưa khai báo trong mapping.locales")
+        signature = tuple(translations[code] for code in CORE_LOCALES)
+        if signature in translation_sets:
             raise ValueError("Mapping chứa bản dịch chuẩn trùng toàn bộ")
-        triples.add(triple)
+        translation_sets.add(signature)
         if entry["translations"]["en"].endswith(" +") or any("_plus_" in key for key in entry["keys"]):
             raise ValueError("Mapping lưu bản nâng cấp thay vì dùng derivation_rules")
-        for locale in LOCALES:
-            terms = [entry["translations"][locale], *entry["aliases"][locale]]
+        for locale in used:
+            terms = ([translations[locale]] if locale in translations else []) + entry["aliases"].get(locale, [])
             if any(not normalize(t) or t != t.strip() or t != unicodedata.normalize("NFC", t) for t in terms):
                 raise ValueError(f"Mapping có thuật ngữ rỗng/chưa chuẩn hóa: {entry['id']}")
     for rule in [*data["key_overrides"], *data["abbreviations"]]:
@@ -146,10 +155,13 @@ class MappingIndex:
         self.by_id = {entry["id"]: entry for entry in data["entries"]}
         self.by_key = defaultdict(set)
         self.terms = {}
-        for locale in LOCALES:
+        for locale in data["locales"]:
             index = defaultdict(set)
             for entry in data["entries"]:
-                for text in [entry["translations"][locale], *entry["aliases"][locale]]:
+                terms = entry["aliases"].get(locale, [])
+                if locale in entry["translations"]:
+                    terms = [entry["translations"][locale], *terms]
+                for text in terms:
                     index[normalize(text)].add(entry["id"])
             self.terms[locale] = [(term, re.compile(r"(?<!\w)" + re.escape(term) + r"(?!\w)"), ids)
                                   for term, ids in index.items()]
@@ -182,21 +194,11 @@ class MappingIndex:
         return results
 
 
-def _locale(header):
-    text = header.strip().lstrip("$").casefold()
-    aliases = {"en": ("en", "english", "english (en)"),
-               "vi": ("vi", "vietnamese", "vietnamese (vi)", "tiếng việt"),
-               "pt-BR": ("pt-br", "pt_br", "portuguese (brazil)", "portuguese/brazil", "portuguese (brazil) (pt-br)", "portuguese (brazil) [pt-br]")}
-    for code, names in aliases.items():
-        if text in names or text.endswith(f"[{code.casefold()}]"):
-            return code
-
-
 def _family(path):
     # Never pair upload with export or unrelated spreadsheets/directories.
     if path.suffix.casefold() == ".asset" and path.stem.casefold().startswith("locale_"):
         return (str(path.parent).casefold(), "unity")
-    match = re.fullmatch(r"(.*?)(export|upload)_(?:en|vi|pt[-_]br)", path.stem, re.IGNORECASE)
+    match = re.fullmatch(r"(.*?)(export|upload)_[a-z]{2,3}(?:[-_][a-z0-9]+)*", path.stem, re.IGNORECASE)
     return (str(path.parent).casefold(), *(part.casefold() for part in match.groups())) if match else (str(path),)
 
 
@@ -209,16 +211,20 @@ class MappingRecord:
     family: tuple
 
 
-def _read_csv(path, cancel_callback, data=None):
+def _read_csv(path, locales, cancel_callback, data, skip_unmapped_tables):
     rows = []
     with audit_reader(path, data) as reader:
         headers = next(reader, [])
         keys = [i for i, h in enumerate(headers) if h.strip().casefold() in ("key", "term", "technical key")]
         if len(keys) != 1:
             raise ValueError("CSV cần đúng một cột Key / Term / Technical Key")
-        columns = [(i, _locale(h)) for i, h in enumerate(headers) if _locale(h)]
+        canonical = {code.casefold(): code for code in locales}
+        columns = [(i, canonical[code]) for i, h in enumerate(headers) if i != keys[0]
+                   for code in locales_for_table([h]) if code in canonical]
         if not columns:
-            raise ValueError("Không có cột ngôn ngữ en, vi hoặc pt-BR được hỗ trợ")
+            if skip_unmapped_tables:
+                return []
+            raise ValueError("Không có cột ngôn ngữ thuộc mapping: " + ", ".join(locales))
         if len({code for _, code in columns}) != len(columns):
             raise ValueError("CSV có nhiều cột cùng ngôn ngữ; cần chọn một bản nguồn rõ ràng")
         family = _family(path)
@@ -240,16 +246,16 @@ def _read_csv(path, cancel_callback, data=None):
     return rows
 
 
-def _audit_cell(index, row, locale, actual, source_locale, source, source_problem):
+def _audit_cell(index, row, locale, actual, source_locale, source, source_problem, find_terms):
     hints, suffix, override = index.for_key(row.key)
-    found = index.find_terms(source, source_locale) if source else []
+    found = find_terms(source, source_locale) if source else []
     # A key attached to a description only resolves entity context. It is never
     # permission to replace the description with the entity's short name.
     # Even *_title can be contextual: e.g. "Equipment Design" references the
     # Equipment entry, and "Relic Name Fragment" references the relic name.
     full_hint = source and any(_visible(source) == normalize(term + suffix)
-        for i in hints for term in [index.by_id[i]["translations"][source_locale],
-                                    *index.by_id[i]["aliases"][source_locale]])
+        for i in hints for term in [index.by_id[i]["translations"].get(source_locale),
+                                    *index.by_id[i]["aliases"].get(source_locale, [])] if term)
     override_label = override and source_locale == "en" and row.key.endswith(("_title", "_name")) and any(
         r["value"] in row.key and _visible(source) == normalize(r["value"].replace("_", " "))
         for r in index.data["key_overrides"])
@@ -275,6 +281,9 @@ def _audit_cell(index, row, locale, actual, source_locale, source, source_proble
             candidates = hints
         contextual = candidates & hints
         chosen = contextual or candidates
+        if any(locale not in index.by_id[i]["translations"] for i in chosen):
+            issues.append(("review", "", f"Mapping chưa đủ bản dịch chuẩn {locale} cho “{matched or source}”."))
+            continue
         options = list(dict.fromkeys(index.by_id[i]["translations"][locale] + (suffix if label else "") for i in sorted(chosen)))
         expected = " | ".join(options)
         source_term = source if label else matched
@@ -310,16 +319,20 @@ def _audit_cell(index, row, locale, actual, source_locale, source, source_proble
         elif label:
             issues.append(("wrong", expected, f"Nguồn “{source_term}”. Nhãn hiện tại “{actual}” khác nhãn chuẩn “{expected}”."))
         else:
-            aliases = [form for form in entry["aliases"][locale] if _contains(actual, form)]
+            aliases = [form for form in entry["aliases"].get(locale, []) if _contains(actual, form)]
             observed = " Tìm thấy cách viết “" + "”, “".join(aliases) + "”." if aliases else ""
             issues.append(("review", expected, f"Nguồn có “{source_term}”. Chưa tìm thấy “{expected}” trong bản dịch."
                            + observed + " Cần kiểm tra cách diễn đạt trong câu."))
     return issues, checked, label
 
 
-def audit_mapping(mapping_path: Path, csv_paths: list[Path], progress_callback=None, cancel_callback=None, *, sources=None) -> MappingReport:
+def audit_mapping(mapping_path: Path, csv_paths: list[Path], progress_callback=None, cancel_callback=None, *, sources=None,
+                  skip_unmapped_tables=False) -> MappingReport:
     mapping_path = Path(mapping_path).expanduser().resolve()
     index = MappingIndex(load_mapping(mapping_path))
+    locales = index.data["locales"]
+    source_order = ["en", *(code for code in locales if code != "en")]
+    find_terms = lru_cache(maxsize=8192)(index.find_terms)
     report = MappingReport(mapping_path)
     rows = []
     paths = sources if sources is not None else dict.fromkeys(Path(p).expanduser().resolve() for p in csv_paths)
@@ -328,7 +341,7 @@ def audit_mapping(mapping_path: Path, csv_paths: list[Path], progress_callback=N
             raise CancelledError()
         report.files.append(path)
         try:
-            rows.extend(_read_csv(path, cancel_callback, sources[path] if sources is not None else None))
+            rows.extend(_read_csv(path, locales, cancel_callback, sources[path] if sources is not None else None, skip_unmapped_tables))
         except (OSError, UnicodeError, ValueError, csv.Error, RuntimeError) as exc:
             if isinstance(exc, CancelledError):
                 raise
@@ -348,7 +361,7 @@ def audit_mapping(mapping_path: Path, csv_paths: list[Path], progress_callback=N
         if cancel_callback and cancel_callback():
             raise CancelledError()
         source_locale, source, source_problem = "en", "", "Thiếu bản nguồn English cùng nhóm file/key; chưa đủ dữ liệu đối chiếu"
-        for candidate in LOCALES:
+        for candidate in source_order:
             if candidate in row.values and row.values[candidate].strip():
                 source_locale, source, source_problem = candidate, row.values[candidate], ""
                 break
@@ -365,7 +378,7 @@ def audit_mapping(mapping_path: Path, csv_paths: list[Path], progress_callback=N
             # omitted a term. Only key-bound labels can be checked that way.
             self_source = len(row.values) == 1 and locale != "en" and source_locale == locale
             found, checked, label = _audit_cell(index, row, locale, actual, source_locale, source,
-                                         source_problem)
+                                                source_problem, find_terms)
             if self_source and (not checked or not index.for_key(row.key)[0]):
                 found = [("review", "", "Thiếu bản nguồn English cùng nhóm file/key; chưa đủ dữ liệu đối chiếu")]
                 checked = False

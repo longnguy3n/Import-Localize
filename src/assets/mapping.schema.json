@@ -7,7 +7,7 @@
   "properties": {
     "schema_version": {"const": "2.0.0"},
     "project": {"const": "DG"},
-    "locales": {"const": ["en", "vi", "pt-BR"]},
+    "locales": {"type": "array", "minItems": 3, "uniqueItems": true, "items": {"$ref": "#/$defs/locale"}},
     "provenance_file": {"type": "string", "minLength": 1},
     "matching": {
       "type": "object", "additionalProperties": false,
@@ -74,11 +74,11 @@
   "$defs": {
     "text": {"type": "string", "minLength": 1},
     "id": {"type": "string", "pattern": "^dg\\.[a-z0-9-]+\\.[a-f0-9]{10}$"},
-    "locale": {"enum": ["en", "vi", "pt-BR"]},
+    "locale": {"enum": ["en", "vi", "pt-BR", "ar", "de", "es", "fi", "fr", "hi", "id", "it", "ja", "ko", "nb", "nl", "ru", "sv", "th", "tr", "zh-CN", "zh-TW"]},
     "strings": {"type": "array", "uniqueItems": true, "items": {"$ref": "#/$defs/text"}},
     "translations": {
       "type": "object", "additionalProperties": false, "required": ["en", "vi", "pt-BR"],
-      "properties": {"en": {"$ref": "#/$defs/text"}, "vi": {"$ref": "#/$defs/text"}, "pt-BR": {"$ref": "#/$defs/text"}}
+      "properties": {"en": {"$ref": "#/$defs/text"}, "vi": {"$ref": "#/$defs/text"}, "pt-BR": {"$ref": "#/$defs/text"}, "ar": {"$ref": "#/$defs/text"}, "de": {"$ref": "#/$defs/text"}, "es": {"$ref": "#/$defs/text"}, "fi": {"$ref": "#/$defs/text"}, "fr": {"$ref": "#/$defs/text"}, "hi": {"$ref": "#/$defs/text"}, "id": {"$ref": "#/$defs/text"}, "it": {"$ref": "#/$defs/text"}, "ja": {"$ref": "#/$defs/text"}, "ko": {"$ref": "#/$defs/text"}, "nb": {"$ref": "#/$defs/text"}, "nl": {"$ref": "#/$defs/text"}, "ru": {"$ref": "#/$defs/text"}, "sv": {"$ref": "#/$defs/text"}, "th": {"$ref": "#/$defs/text"}, "tr": {"$ref": "#/$defs/text"}, "zh-CN": {"$ref": "#/$defs/text"}, "zh-TW": {"$ref": "#/$defs/text"}}
     },
     "entry": {
       "type": "object", "additionalProperties": false,
@@ -91,7 +91,7 @@
         "translations": {"$ref": "#/$defs/translations"},
         "aliases": {
           "type": "object", "additionalProperties": false, "required": ["en", "vi", "pt-BR"],
-          "properties": {"en": {"$ref": "#/$defs/strings"}, "vi": {"$ref": "#/$defs/strings"}, "pt-BR": {"$ref": "#/$defs/strings"}}
+          "properties": {"en": {"$ref": "#/$defs/strings"}, "vi": {"$ref": "#/$defs/strings"}, "pt-BR": {"$ref": "#/$defs/strings"}, "ar": {"$ref": "#/$defs/strings"}, "de": {"$ref": "#/$defs/strings"}, "es": {"$ref": "#/$defs/strings"}, "fi": {"$ref": "#/$defs/strings"}, "fr": {"$ref": "#/$defs/strings"}, "hi": {"$ref": "#/$defs/strings"}, "id": {"$ref": "#/$defs/strings"}, "it": {"$ref": "#/$defs/strings"}, "ja": {"$ref": "#/$defs/strings"}, "ko": {"$ref": "#/$defs/strings"}, "nb": {"$ref": "#/$defs/strings"}, "nl": {"$ref": "#/$defs/strings"}, "ru": {"$ref": "#/$defs/strings"}, "sv": {"$ref": "#/$defs/strings"}, "th": {"$ref": "#/$defs/strings"}, "tr": {"$ref": "#/$defs/strings"}, "zh-CN": {"$ref": "#/$defs/strings"}, "zh-TW": {"$ref": "#/$defs/strings"}}
         },
         "keys": {"$ref": "#/$defs/strings"},
         "context_required": {"type": "boolean"},

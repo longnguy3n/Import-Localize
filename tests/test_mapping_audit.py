@@ -191,3 +191,37 @@ def test_review_explains_candidate_presence_without_marking_wrong(tmp_path, data
     assert "khớp “Phẫn Nộ”" in vi["a"].reason
     assert "chưa khớp phương án nào" in vi["b"].reason and "Wrath" in vi["b"].reason
     assert not report.wrong_keys
+
+
+def test_expanded_mapping_checks_each_declared_locale_and_accepts_optional_aliases(tmp_path, data):
+    labels = {"ar": "Arabic", "de": "German (de)", "es": "Spanish", "fi": "Finnish",
+              "fr": "French [fr]", "hi": "Hindi", "id": "id", "it": "Italian", "ja": "Japanese",
+              "ko": "Korean", "nb": "Norwegian", "nl": "Dutch", "ru": "Russian", "sv": "Swedish",
+              "th": "Thai", "tr": "Turkish", "zh-CN": "Chinese (Simplified)", "zh-TW": "Chinese (Traditional) (zh-TW)"}
+    data["locales"].extend(labels)
+    data["entries"][0]["translations"].update({code: "term " + code for code in labels})
+    report = run(tmp_path, data, [["Key", "English", *labels.values()],
+                                 ["cf_damage_title", "DMG", *(["wrong"] * len(labels))]])
+    assert not report.errors
+    assert {(i.locale, i.expected, i.status) for i in report.issues} == {
+        (code, "term " + code, "wrong") for code in labels}
+
+
+def test_sparse_locale_never_clears_unverified_marker(tmp_path, data):
+    data["locales"].append("de")
+    report = run(tmp_path, data, [["Key", "English", "German"], ["cf_damage_title", "DMG", "Schaden"]])
+    assert not report.errors and not report.wrong_keys
+    assert [(i.locale, i.status) for i in report.issues] == [("de", "review")]
+    assert ("de", "cf_damage_title", "Schaden") not in report.verified_cells
+
+
+def test_chinese_csv_uses_english_sibling_and_distinguishes_regions(tmp_path, data):
+    data["locales"].extend(["zh-CN", "zh-TW"])
+    data["entries"][0]["translations"].update({"zh-CN": "伤害", "zh-TW": "傷害"})
+    mapping = tmp_path / "mapping.json"
+    mapping.write_text(json.dumps(data), encoding="utf-8")
+    sources = {Path("DG - upload_en.csv"): b"Key,English\nskill,DMG\n",
+               Path("DG - upload_zh-CN.csv"): "Key,Chinese (Simplified) [zh-CN]\nskill,伤害\n".encode(),
+               Path("DG - upload_zh-TW.csv"): "Key,zh-TW\nskill,伤害\n".encode()}
+    report = audit_mapping(mapping, [], sources=sources)
+    assert not report.errors and [(i.locale, i.expected) for i in report.issues] == [("zh-TW", "傷害")]

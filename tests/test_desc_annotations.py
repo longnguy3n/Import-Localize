@@ -24,3 +24,23 @@ def test_missing_desc_only_inserted_when_needed_in_i2_column_order():
     assert notes.apply_rows(rows, ["pt-PT"]) is rows
     output = notes.apply_rows(rows, ["pt_br"])
     assert output == [["Key", "Type", "Desc", "Portuguese [pt-BR]"], ["k", "Text", "Wrong mapping", "Olá"], ["other", "Text", "", "Sim"]]
+
+
+def test_upload_rechecks_chinese_mapping_markers_separately(tmp_path):
+    import json
+    from pathlib import Path
+    from import_localize.models.import_job import CsvBundle, ImportJob
+    from import_localize.services.desc_annotations import clean_upload_mapping
+
+    data = json.loads((Path(__file__).parent / "fixtures/mapping_v2.json").read_text(encoding="utf-8"))
+    data["locales"].extend(["zh-CN", "zh-TW"])
+    data["entries"][0]["translations"].update({"zh-CN": "伤害", "zh-TW": "傷害"})
+    mapping = tmp_path / "mapping.json"
+    mapping.write_text(json.dumps(data), encoding="utf-8")
+    plans = []
+    for code, label, value in (("en", "English", "DMG"), ("zh-CN", "Chinese (Simplified)", "伤害"),
+                               ("zh-TW", "Chinese (Traditional)", "伤害"), ("ko", "Korean", "미확인")):
+        bundle = CsvBundle(header=["Key", "Desc", label], rows=[["skill", WRONG_MAPPING, value]])
+        plans.append((bundle, ImportJob((), "", sheet_name="upload_" + code)))
+    clean_upload_mapping(plans, mapping, None)
+    assert [bundle.rows[0][1] for bundle, _ in plans] == ["", "", WRONG_MAPPING, WRONG_MAPPING]

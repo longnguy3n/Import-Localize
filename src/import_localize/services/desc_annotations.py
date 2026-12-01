@@ -9,6 +9,10 @@ from pathlib import Path
 
 WRONG_MAPPING = "Wrong mapping"
 WRONG_LANGUAGE = "Wrong languague"
+_REGIONAL_LABELS = {
+    "portuguese/brazil": "pt-BR", "portuguese (brazil)": "pt-BR",
+    "chinese (simplified)": "zh-CN", "chinese (traditional)": "zh-TW", "norwegian": "nb",
+}
 
 
 def upload_mapping_path(settings):
@@ -24,14 +28,11 @@ def clean_upload_mapping(plans, mapping_path, cancel_callback):
     """Recheck only marked keys, using the outgoing translations across upload tabs."""
     if not mapping_path:
         return
-    from .mapping_audit_service import LOCALES, audit_mapping
-    supported = {_code(locale) for locale in LOCALES}
+    from .mapping_audit_service import audit_mapping
 
     keys = set()
     tables = []
     for bundle, job in plans:
-        if not supported.intersection(locales_for_table(bundle.header, job.sheet_name)):
-            continue
         header = [name.strip().casefold() for name in bundle.header]
         desc = next((i for i, name in enumerate(header) if name in ("desc", "description")), None)
         key = next((i for i, name in enumerate(header) if name in ("key", "term", "technical key")), None)
@@ -49,7 +50,7 @@ def clean_upload_mapping(plans, mapping_path, cancel_callback):
         writer.writerow(bundle.header)
         writer.writerows(row for row in bundle.rows if row[key] in keys)
         sources[Path(job.sheet_name + ".csv")] = stream.getvalue().encode("utf-8")
-    report = audit_mapping(Path(mapping_path), [], sources=sources, cancel_callback=cancel_callback)
+    report = audit_mapping(Path(mapping_path), [], sources=sources, cancel_callback=cancel_callback, skip_unmapped_tables=True)
     verified = DescAnnotations()
     verified.reconcile_mapping(report)
     for bundle, job, _ in tables:
@@ -68,15 +69,19 @@ def locales_for_table(headers, tab_name="") -> tuple[str, ...]:
 
     codes = []
     tab = re.search(r"(?:^| - )(?:upload|export|locale)_([a-zA-Z]{2,3}(?:[-_][a-zA-Z0-9]+)*)$", tab_name, re.I)
-    for header in headers:
+    for i, header in enumerate(headers):
         token = header.strip().lstrip("$").strip()
-        if token.casefold() in METADATA or token.casefold() == "technical key":
+        name = token.casefold()
+        if name == "id" and (i > 0 or len(headers) == 1):
+            codes.append("id")
             continue
-        explicit = re.search(r"\[([\w-]+)\]$", token)
+        if name in METADATA or name == "technical key":
+            continue
+        explicit = re.search(r"\[([\w-]+)\]$|\(([a-z]{2,3}(?:[-_][a-z0-9]+)*)\)$", token, re.I)
         if explicit:
-            code = explicit[1]
-        elif token.casefold() in {"portuguese/brazil", "portuguese (brazil)"}:
-            code = "pt-BR"
+            code = explicit[1] or explicit[2]
+        elif name in _REGIONAL_LABELS:
+            code = _REGIONAL_LABELS[name]
         elif re.fullmatch("[a-zA-Z]{2,3}(?:[-_][a-zA-Z0-9]+)+", token):
             code = token
         else:
@@ -157,7 +162,9 @@ class DescAnnotations:
         if not self.has_export_changes() or not rows:
             return rows
         header = [name.strip().casefold() for name in rows[0]]
-        key_columns = [i for i, name in enumerate(header) if name in {"key", "term", "technical key", "id"}]
+        key_columns = [i for i, name in enumerate(header) if name in {"key", "term", "technical key"}]
+        if not key_columns and "id" in header:
+            key_columns = [header.index("id")]
         if len(key_columns) != 1:
             return rows
         key_col = key_columns[0]
@@ -169,7 +176,7 @@ class DescAnnotations:
             if desc_col < len(header) and header[desc_col] in {"type", "termtype"}:
                 desc_col += 1
         changes = {}
-        language_columns = {code: i for i, name in enumerate(rows[0]) for code in locales_for_table([name])}
+        language_columns = {code: i for i, name in enumerate(rows[0]) if i != key_col for code in locales_for_table([name])}
         for index, row in enumerate(rows[1:], 1):
             if key_col >= len(row):
                 continue
