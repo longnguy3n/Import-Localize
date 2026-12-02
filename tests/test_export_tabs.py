@@ -70,6 +70,27 @@ def test_build_csv_export_filename_matches_expected_pattern():
     assert sanitize_export_filename_part("  Name...  ") == "Name"
 
 
+def test_batch_preview_retries_quota_and_pairs_display_values_by_gid(monkeypatch):
+    tabs = [SimpleNamespace(id=0, title="upload_en"), SimpleNamespace(id=42, title="upload_hi")]
+    hits, delays = [], []
+    def request(credentials, method, url, **kwargs):
+        assert url.endswith("/values:batchGetByDataFilter")
+        assert kwargs["json"]["dataFilters"] == [{"gridRange": {"sheetId": t.id}} for t in tabs]
+        assert kwargs["json"]["valueRenderOption"] == "FORMATTED_VALUE"
+        hits.append(method)
+        if len(hits) == 1:
+            return SimpleNamespace(status_code=429, headers={"Retry-After": "61"})
+        return SimpleNamespace(status_code=200, json=lambda: {"valueRanges": [
+            {"dataFilters": [{"gridRange": {"sheetId": 42}}], "valueRange": {"values": [["Key", "hi"], ["001"]]}},
+            {"dataFilters": [{"gridRange": {"sheetId": 0}}], "valueRange": {"values": [["Key", "en"], ["001", "a\nb"]]}}
+        ]})
+    monkeypatch.setattr(google_service, "_request_in_background", request)
+    monkeypatch.setattr(google_service, "_sleep_with_cancel", lambda delay, cancel: delays.append(delay))
+    rows = google_service.read_preview_rows(_connection(tabs), tabs)
+    assert hits == ["POST", "POST"] and delays == [61]
+    assert rows[42][1] == ["001", ""] and rows[0][1] == ["001", "a\nb"]
+
+
 def test_download_only_export_prefix_and_preserve_raw_bytes(tmp_path, monkeypatch):
     worksheets = [
         SimpleNamespace(title="import_vi", id=1),

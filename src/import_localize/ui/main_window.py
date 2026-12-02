@@ -294,6 +294,7 @@ class MainWindow(QMainWindow):
                 action.triggered.connect(lambda checked=False, r=role, check=callback: check(r))
                 self.audit_source_actions[kind, role] = action
         self.duplicate_action = menu.addAction("Kiểm tra key trùng trong asset…", self.check_asset_duplicates)
+        self.cleanup_desc_action = menu.addAction("Gỡ Desc trong Unity…", self.clean_unity_desc)
         self.compare_action = menu.addAction("So sánh hai CSV…", self.compare_selected_files)
         menu.aboutToShow.connect(self._update_audit_sources)
         self.csv_tools_button.setMenu(menu)
@@ -971,6 +972,26 @@ class MainWindow(QMainWindow):
             action.setEnabled(bool(paths) and not issues)
         paths, issues = self.folder_card.results["unity"]
         self.duplicate_action.setEnabled(bool(paths) and not issues)
+        self.cleanup_desc_action.setEnabled(bool(paths) and not issues)
+
+    def clean_unity_desc(self):
+        if not self._csv_audit_available():
+            return
+        from .unity_desc_dialog import UnityDescDialog
+        self._scan_transfer_folder("unity")
+        paths, issues = self.folder_card.results["unity"]
+        if not paths or issues:
+            self.show_transfer_folders()
+            return
+        dialog = UnityDescDialog(paths, self.settings.unity_folder, self)
+
+        def after_cleanup():
+            if dialog.wrote_files:
+                for page in self.workspace.pages:
+                    page.invalidate()
+
+        self.open_audit_popup(dialog, after_cleanup)
+        dialog.preview()
 
     def check_csv_languages(self, role="upload") -> None:
         if self._csv_audit_available():

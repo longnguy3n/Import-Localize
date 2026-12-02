@@ -1,11 +1,8 @@
 """Snapshot a direct Unity/Sheet transfer, then apply exactly the reviewed rows."""
 from __future__ import annotations
 
-from collections import deque
-from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
-from threading import Event
 from typing import Literal
 
 from import_localize.models.import_job import CsvBundle, ImportJob
@@ -17,7 +14,7 @@ from import_localize.services.transfer_files import (
 )
 from import_localize.services.unity_locale_service import (
     ChangeStats, export_change_stats, LocalePlan, UnityLocaleError, apply_plan, check_folder_selections, export_rows, import_change,
-    parse_locale_csv, read_asset,
+    read_asset,
 )
 
 
@@ -41,28 +38,13 @@ class TransferPlan:
     files: LocalePlan = field(default_factory=lambda: LocalePlan([], {}), repr=False)
 
 
-def _preview_inputs(connection, paths, role, tabs, cancel_callback):
-    """Overlap fresh tab reads with local work, retaining at most one window of assets."""
+def _preview_inputs(connection, paths, role, tabs, cancel_callback, progress_callback):
+    """Read four locales per request, with a single batch in flight."""
     seen = set()
-    pending = deque()
-    stopped = Event()
-
-    def cancelled():
-        return stopped.is_set() or bool(cancel_callback and cancel_callback())
-
-    def finish_next():
-        asset, key, tab, future = pending.popleft()
-        if future is None:
-            return asset, key, tab, None
-        while not future.done():
-            sheets._check_cancel(cancel_callback)
-            wait((future,), timeout=sheets.GOOGLE_CANCEL_POLL_SECONDS)
-        return asset, key, tab, future.result()
-
-    limit = sheets.MAX_PARALLEL_EXPORT_DOWNLOADS
-    pool = ThreadPoolExecutor(max_workers=limit, thread_name_prefix="sheet-preview")
-    try:
-        for path in paths:
+    batch_size = 4
+    for start in range(0, len(paths), batch_size):
+        batch = []
+        for path in paths[start:start + batch_size]:
             sheets._check_cancel(cancel_callback)
             asset = read_asset(Path(path))
             try:
@@ -79,15 +61,15 @@ def _preview_inputs(connection, paths, role, tabs, cancel_callback):
             tab = matches[0] if matches else None
             if tab is None and role == "export":
                 raise UnityLocaleError(f"{asset.path.name}: không tìm thấy tab {role}_{code} trong {connection.spreadsheet_name}.")
-            future = pool.submit(sheets.read_worksheet_csv, connection, tab, cancel_callback=cancelled) if tab else None
-            pending.append((asset, key, tab, future))
-            if len(pending) == limit:
-                yield finish_next()
-        while pending:
-            yield finish_next()
-    finally:
-        stopped.set()
-        pool.shutdown(wait=False, cancel_futures=True)
+            batch.append((asset, key, tab))
+        requested = [tab for _, _, tab in batch if tab is not None]
+        def report(message):
+            sheets._progress(progress_callback, start * 100 // len(paths), message)
+        if requested:
+            report("Đang đọc " + ", ".join(tab.title for tab in requested))
+        by_id = sheets.read_preview_rows(connection, requested, cancel_callback=cancel_callback, log_callback=report)
+        for asset, key, tab in batch:
+            yield asset, key, tab, by_id[tab.id] if tab is not None else []
 
 
 def prepare_transfer(direction, spreadsheet_url: str, asset_paths: list[Path], *,
@@ -109,7 +91,8 @@ def prepare_transfer(direction, spreadsheet_url: str, asset_paths: list[Path], *
     tabs = sheets.transfer_tabs(connection, role)
     upload_targets = []
     sheets._progress(progress_callback, 0, f"Đang đọc asset và các tab {prefix}* để so sánh…")
-    for i, (asset, key, tab, payload) in enumerate(_preview_inputs(connection, asset_paths, role, tabs, cancel_callback), 1):
+    inputs = _preview_inputs(connection, asset_paths, role, tabs, cancel_callback, progress_callback)
+    for i, (asset, key, tab, tab_rows) in enumerate(inputs, 1):
         sheets._check_cancel(cancel_callback)
         code = asset.languages[0]["Code"]
         name = tab.title if tab else validate_worksheet_title(prefix + code)
@@ -126,17 +109,17 @@ def prepare_transfer(direction, spreadsheet_url: str, asset_paths: list[Path], *
             count = bundle.row_count
             action = "Ghi đè tab" if tab else "Tạo tab"
             summary = f"{action} {name} · {count} dòng"
-            old_rows = [bundle.header]
-            if tab is not None:
-                if payload.decode("utf-8-sig").strip():
-                    old_rows = parse_locale_csv(payload, name, ",")
-                    validate_csv_header(old_rows[0], key, name, language_name=asset.languages[0]["Name"])
+            old_rows = tab_rows or [bundle.header]
+            if tab_rows:
+                validate_csv_header(old_rows[0], key, name, language_name=asset.languages[0]["Name"])
             removed = len(rows) - 1 - count
             if removed:
                 summary += f" · bỏ {removed} dòng trùng key"
             upload_targets.append((asset.path, name, count, summary, tab.id if tab else None, old_rows, len(asset.terms)))
         else:
-            rows = parse_locale_csv(payload, name, ",")
+            rows = tab_rows
+            if not rows:
+                raise UnityLocaleError(f"Tab {name} trống; không thể ghi vào Unity.")
             try:
                 validate_csv_header(rows[0], key, name, language_name=asset.languages[0]["Name"])
             except TransferFileError as exc:

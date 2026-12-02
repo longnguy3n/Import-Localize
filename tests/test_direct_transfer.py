@@ -1,5 +1,6 @@
 from pathlib import Path
-from threading import Barrier
+import csv
+import io
 from types import SimpleNamespace
 
 import pytest
@@ -24,16 +25,16 @@ def world(tmp_path, monkeypatch):
     connection = sheets.SheetConnection(object(), object(), spreadsheet, "sample", "Demo", object())
     monkeypatch.setattr(sheets, "connect_to_spreadsheet", lambda *a, **kw: connection)
 
-    def fetch(connection, tab, **kw):
-        state.reads.append(tab.id)
-        return state.payloads[tab.id]
+    def fetch(connection, tabs, **kw):
+        state.reads.extend(tab.id for tab in tabs)
+        return {tab.id: list(csv.reader(io.StringIO(state.payloads[tab.id].decode()))) for tab in tabs}
 
     def write(connection, uploads, **kw):
         for bundle, job in uploads:
             state.writes.append((job.sheet_name, bundle.header, bundle.rows, job.value_input_option))
         return sum(len(bundle.rows) for bundle, _ in uploads)
 
-    monkeypatch.setattr(sheets, "read_worksheet_csv", fetch)
+    monkeypatch.setattr(sheets, "read_preview_rows", fetch)
     monkeypatch.setattr(sheets, "upload_bundles_fast", write)
     return state, asset
 
@@ -62,19 +63,17 @@ def test_direct_upload_matches_csv_route_and_preserves_preview(world, tmp_path):
 
 
 @pytest.mark.parametrize(("direction", "role"), [("upload", "upload"), ("download", "export")])
-def test_preview_overlaps_tab_reads_and_keeps_asset_order(world, monkeypatch, direction, role):
+def test_preview_batches_tab_reads_and_keeps_asset_order(world, monkeypatch, direction, role):
     state, english = world
     vietnamese = english.with_name("locale_vi.asset")
     vietnamese.write_text(ASSET.replace("Code: en", "Code: vi").replace("Name: English", "Name: Vietnamese"))
     state.tabs = [SimpleNamespace(id=2, title=f"{role}_vi"), SimpleNamespace(id=1, title=f"{role}_en")]
-    ready = Barrier(2)
+    def fetch(connection, tabs, **kwargs):
+        assert [tab.id for tab in tabs] == [1, 2]
+        return {tab.id: [["Key", "Type", "Desc", code], ["001", "Text", "", code]]
+                for tab, code in zip(tabs, ("en", "vi"))}
 
-    def fetch(connection, tab, **kwargs):
-        ready.wait(timeout=5)
-        code = tab.title.split("_")[1]
-        return f"Key,Type,Desc,{code}\n001,Text,,{code}\n".encode()
-
-    monkeypatch.setattr(sheets, "read_worksheet_csv", fetch)
+    monkeypatch.setattr(sheets, "read_preview_rows", fetch)
     plan = direct.prepare_transfer(direction, "url", [english, vietnamese])
     assert [(pair.tab_id, pair.asset_path) for pair in plan.pairs] == [(1, english), (2, vietnamese)]
     for pair, code in zip(plan.pairs, ("en", "vi"), strict=True):

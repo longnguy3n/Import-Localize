@@ -5,6 +5,7 @@ import csv
 import io
 import json
 import os
+import random
 import re
 import shutil
 import stat
@@ -14,6 +15,7 @@ import time
 import webbrowser
 from concurrent.futures import CancelledError, FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from queue import Empty, Queue
 from threading import RLock, Thread
@@ -794,6 +796,42 @@ def validate_upload_headers(connection, targets, *, cancel_callback=None):
                 validate_csv_header(values[0], parse_tab_code(name, "upload"), name)
 
 
+def read_preview_rows(connection, tabs, *, log_callback=None, cancel_callback=None):
+    """Read displayed cell values for a group of tab IDs in one read-only request."""
+    if not tabs:
+        return {}
+    requested = {tab.id for tab in tabs}
+    response = _request_with_retry(
+        connection.authorized_session, "POST",
+        f"https://sheets.googleapis.com/v4/spreadsheets/{connection.spreadsheet_id}/values:batchGetByDataFilter",
+        action="Đọc " + ", ".join(tab.title for tab in tabs), log_callback=log_callback,
+        cancel_callback=cancel_callback, background_credentials=connection.credentials,
+        json={"dataFilters": [{"gridRange": {"sheetId": tab.id}} for tab in tabs],
+              "majorDimension": "ROWS", "valueRenderOption": "FORMATTED_VALUE"},
+    )
+    _raise_for_response(response, "Đọc dữ liệu xem trước")
+    result = {}
+    for match in response.json().get("valueRanges", []):
+        filters = match.get("dataFilters", [])
+        if len(filters) != 1 or "gridRange" not in filters[0] or "valueRange" not in match:
+            raise GoogleServiceError("Google trả về phạm vi không khớp với các tab đã chọn.")
+        gid = filters[0]["gridRange"].get("sheetId", 0)
+        if gid not in requested or gid in result:
+            raise GoogleServiceError("Google trả về tab trùng hoặc ngoài danh sách cần xem trước.")
+        rows = []
+        for row in match["valueRange"].get("values", []):
+            cells = [str(v).upper() if isinstance(v, bool) else str(v).replace("\r\n", "\n").replace("\r", "\n") for v in row]
+            if any(cells):
+                # The Values API omits trailing empty cells, including a blank translation.
+                if rows:
+                    cells.extend([""] * (len(rows[0]) - len(cells)))
+                rows.append(cells)
+        result[gid] = rows
+    if result.keys() != requested:
+        raise GoogleServiceError("Google chưa trả đủ tab để xem trước. Hãy thử lại.")
+    return result
+
+
 def _csv_export_error_detail(response) -> str:
     """Extract a compact message from an export endpoint response."""
     content_type = str(response.headers.get("Content-Type", "")).casefold()
@@ -834,6 +872,8 @@ def read_worksheet_csv(connection, worksheet, *, log_callback=None, cancel_callb
         )
         _check_cancel(cancel_callback)
         if response.status_code < 200 or response.status_code >= 300:
+            if response.status_code == 429:
+                raise GoogleServiceError(f"Google đang giới hạn số lượt tải tab '{worksheet.title}' (HTTP 429). Hãy thử lại sau ít phút.")
             detail = _csv_export_error_detail(response)
             if response.status_code in (401, 403):
                 raise SheetPermissionError(
@@ -1173,9 +1213,14 @@ def _retry_delay_seconds(attempt: int, response=None) -> float:
         raw = str(getattr(response, "headers", {}).get("Retry-After", "") or "").strip()
         if raw:
             try:
-                return min(30.0, max(0.5, float(raw)))
+                return max(0.5, float(raw))
             except ValueError:
-                pass
+                try:
+                    return max(0.5, parsedate_to_datetime(raw).timestamp() - time.time())
+                except (ValueError, TypeError, OverflowError):
+                    pass
+        if response.status_code == 429:
+            return min(64, 2 ** (attempt + 1)) + random.random()
     return min(
         8.0,
         GOOGLE_REQUEST_RETRY_BASE_DELAY_SECONDS * (2 ** max(0, attempt - 1)),
