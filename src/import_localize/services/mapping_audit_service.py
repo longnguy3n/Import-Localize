@@ -33,8 +33,12 @@ def _chunks(text):
     return [normalize(chunk) for chunk in PROTECTED.split(text) if chunk.strip()]
 
 
-def _visible(text):
-    return normalize(PROTECTED.sub(" ", text))
+@lru_cache(maxsize=8192)
+def _label_key(text):
+    # Ignore presentation tags, but placeholders (including format specifiers)
+    # are part of the label and must retain their spelling, order and position.
+    visible = re.sub(r"<[^>]*>", " ", text)
+    return normalize(visible), tuple(re.findall(r"\{[^{}]*\}", visible))
 
 
 CJK_LETTERS = r"\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff66-\uff9f\U00020000-\U0002fa1f"
@@ -179,14 +183,18 @@ class MappingIndex:
         self.by_id = {entry["id"]: entry for entry in data["entries"]}
         self.by_key = defaultdict(set)
         self.terms = {}
+        self.labels = {}
         for locale in data["locales"]:
             index = defaultdict(set)
+            labels = defaultdict(set)
             for entry in data["entries"]:
                 terms = entry["aliases"].get(locale, [])
                 if locale in entry["translations"]:
                     terms = [entry["translations"][locale], *terms]
                 for text in terms:
                     index[normalize(text)].add(entry["id"])
+                    labels[_label_key(text)].add(entry["id"])
+            self.labels[locale] = labels
             self.terms[locale] = [(term, re.compile(r"(?<!\w)" + re.escape(term) + r"(?!\w)"), ids)
                                   for term, ids in index.items()]
         for entry in data["entries"]:
@@ -301,25 +309,25 @@ def _read_csv(path, locales, cancel_callback, data, skip_unmapped_tables):
 
 def _audit_cell(index, row, locale, actual, source_locale, source, source_problem, find_terms):
     hints, suffix, override = index.for_key(row.key)
-    found = find_terms(source, source_locale) if source else []
+    source_label = _label_key(source)
+    exact = index.labels[source_locale].get(source_label, set()) if source else set()
     # A key attached to a description only resolves entity context. It is never
     # permission to replace the description with the entity's short name.
     # Even *_title can be contextual: e.g. "Equipment Design" references the
     # Equipment entry, and "Relic Name Fragment" references the relic name.
-    full_hint = source and any(_visible(source) == normalize(term + suffix)
-        for i in hints for term in [index.by_id[i]["translations"].get(source_locale),
-                                    *index.by_id[i]["aliases"].get(source_locale, [])] if term)
+    if suffix and source:
+        derived = {i for i in hints if any(source_label == _label_key(term + suffix)
+                   for term in [index.by_id[i]["translations"].get(source_locale),
+                                *index.by_id[i]["aliases"].get(source_locale, [])] if term)}
+        exact = derived or exact
     override_label = override and source_locale == "en" and row.key.endswith(("_title", "_name")) and any(
-        r["value"] in row.key and _visible(source) == normalize(r["value"].replace("_", " "))
+        r["value"] in row.key and source_label == _label_key(r["value"].replace("_", " "))
         for r in index.data["key_overrides"])
-    label = False
-    if hints and (full_hint or override_label):
-        found = [("", hints)]
-        label = True
-    elif source:
-        whole = [(term, ids) for term, ids in found if _visible(source) == term]
-        if whole:
-            found, label = whole, True
+    label = bool(override_label or exact)
+    if label:
+        found = [("", hints if override_label else exact)]
+    else:
+        found = find_terms(source, source_locale) if source else []
     if not found:
         if source_problem and locale != source_locale:
             return [("review", "", source_problem)], False, False
@@ -345,14 +353,21 @@ def _audit_cell(index, row, locale, actual, source_locale, source, source_proble
         source_term = source if label else matched
         checked = True
         if len(chosen) != 1 or (any(index.by_id[i]["context_required"] for i in chosen) and not chosen & hints):
-            present = [term for term in options if (_visible(actual) == normalize(term) if label else _contains(actual, term, locale))]
+            present = [term for term in options if (_label_key(actual) == _label_key(term) if label else _contains(actual, term, locale))]
             evidence = ("Bản dịch khớp “" + "”, “".join(present) + "”" if present
                         else "Bản dịch chưa khớp phương án nào")
             issues.append(("review", expected, f"Nguồn “{source_term}”. {evidence}. Cần ngữ cảnh để xác nhận nghĩa."))
             continue
         entry = index.by_id[next(iter(chosen))]
         expected = entry["translations"][locale] + (suffix if label else "")
-        correct = _visible(actual) == normalize(expected) if label else _contains(actual, expected, locale)
+        if label and locale == source_locale and any(
+                source_label == _label_key(alias + suffix) for alias in entry["aliases"].get(locale, [])):
+            continue
+        if label and (source_label[1] or _label_key(expected)[1]):
+            if _label_key(actual) != _label_key(expected):
+                issues.append(("wrong", expected, f"Nguồn “{source_term}”. Mẫu hiện tại “{actual}” khác mẫu chuẩn “{expected}”."))
+            continue
+        correct = _label_key(actual) == _label_key(expected) if label else _contains(actual, expected, locale)
         variants = [v for v in entry["variants"] if v["locale"] == locale and _contains(actual, v["text"], locale)]
         rejected = [r for r in entry["rejected"] if r["locale"] == locale and any(_contains(actual, f, locale) for f in r["forms"])]
         if rejected:

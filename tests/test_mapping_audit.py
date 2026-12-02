@@ -39,7 +39,8 @@ def run(tmp_path, data, rows, name="DG - Translate_Data.csv"):
 def test_exact_labels_check_every_language_and_preserve_csv(tmp_path, data):
     report = run(tmp_path, data, [["Tag", "Key", "Custom(modified)", "English", "Vietnamese", "Portuguese (Brazil)"],
                                   ["combat", "cf_damage_title", "new", "Damage", "Sát thương", "DNO"]])
-    assert {(i.locale, i.status, i.expected) for i in report.issues} == {("en", "wrong", "DMG"), ("vi", "wrong", "ST")}
+    assert {(i.locale, i.status, i.expected) for i in report.issues} == {("vi", "wrong", "ST")}
+    assert ("en", "cf_damage_title", "Damage") in report.verified_cells
     assert report.wrong_keys == {"cf_damage_title"}
     assert report.checked_cells == 3
     assert report.affected_files == report.files
@@ -60,6 +61,74 @@ def test_alias_does_not_authorize_target_variant(tmp_path, data):
     data["entries"][0]["aliases"]["vi"] = ["Thiệt Hại"]
     report = run(tmp_path, data, [["Key", "English", "Vietnamese"], ["cf_damage_title", "DMG", "Thiệt Hại"]])
     assert report.issues[0].status == "wrong"
+
+
+def test_alias_is_valid_only_in_the_selected_source_language(tmp_path, data):
+    data["locales"].append("pl")
+    item = data["entries"][0]
+    item["aliases"].update({"vi": ["Thiệt Hại"], "pl": ["Obr."]})
+    item["translations"]["pl"] = "Obrażenia"
+    report = run(tmp_path, data, [["Key", "Vietnamese", "Polish"],
+                                  ["cf_damage_title", "Thiệt Hại", "Obr."]])
+    assert ("vi", "cf_damage_title", "Thiệt Hại") in report.verified_cells
+    assert [(i.locale, i.status, i.expected) for i in report.issues] == [("pl", "wrong", "Obrażenia")]
+
+
+@pytest.mark.parametrize("key,source,target,expected_error", [
+    ("pets_750e92a6", "Pets", "Pupil", None),
+    ("pets_750e92a6", "Pets", "???", "Pupil"),
+    ("chance_left_toda_14b5480a", "Chances left today: {0}", "Pozostałe szanse dzisiaj: {0}", None),
+    ("chance_left_toda_14b5480a", "Chances left today: {0}", "???", "Pozostałe szanse dzisiaj: {0}"),
+    ("chance_left_toda_14b5480a", "Chances left today: {0}", "Pozostałe szanse dzisiaj: {1}", "Pozostałe szanse dzisiaj: {0}"),
+])
+def test_source_alias_and_template_via_unity_scan_button(app, tmp_path, data, key, source, target, expected_error):
+    from import_localize.config.settings import AppSettings
+    from import_localize.ui.mapping_dialog import MappingDialog
+    from test_mapping_ui import drain
+    from test_unity_locale import ASSET
+
+    pet = entry("pet", "Pet", "Thú Cưng", "Pet", keys=["pets_750e92a6"])
+    pet["aliases"]["en"] = ["Pets"]
+    pet["translations"]["pl"] = "Pupil"
+    chances = entry("chances", "Chances left today: {0}", "Còn lại: {0}", "Restam: {0}",
+                    keys=["chance_left_toda_14b5480a"], context_required=True)
+    chances["translations"]["pl"] = "Pozostałe szanse dzisiaj: {0}"
+    data["entries"] = [pet, chances]
+    data["locales"].append("pl")
+    mapping = tmp_path / "mapping.json"
+    mapping.write_text(json.dumps(data), encoding="utf-8")
+    asset = ASSET[:ASSET.index("    - Term: obsolete")] + ASSET[ASSET.index("    CaseInsensitiveTerms:"):]
+    for code, name, value in [("en", "English", source), ("pl", "Polish", target)]:
+        text = asset.replace("locale_en", f"locale_{code}").replace("Name: English", f"Name: {name}")
+        text = text.replace("Code: en", f"Code: {code}").replace("Term: 001", f"Term: {key}")
+        (tmp_path / f"locale_{code}.asset").write_text(text.replace("- yes", "- " + json.dumps(value)), encoding="utf-8")
+
+    dialog = MappingDialog(AppSettings(unity_folder=str(tmp_path), mapping_path=str(mapping)), unity_assets=True)
+    try:
+        dialog.scan_button.click()
+        drain(app, dialog)
+        report = dialog.report
+        assert report is not None and not report.errors
+        assert report.checked_cells == 2 and report.unmapped_cells == 0
+        assert ("en", key, source) in report.verified_cells
+        assert [(i.key, i.locale, i.status, i.actual, i.expected, i.whole_label) for i in report.issues] == (
+            [(key, "pl", "wrong", target, expected_error, True)] if expected_error else [])
+        if expected_error:
+            assert expected_error in dialog.comparison_html(key, True)
+        else:
+            assert ("pl", key, target) in report.verified_cells
+    finally:
+        dialog.reject()
+
+
+def test_exact_template_precedes_shorter_terms_without_key_hint(tmp_path, data):
+    data["entries"].append(entry("day", "Day", "Ngày", "Dia"))
+    data["entries"].append(entry("day-count", "Day {0:X}", "Ngày {0:X}", "Dia {0:X}"))
+    report = run(tmp_path, data, [["Key", "English", "Vietnamese"],
+        ["unknown", "Day {0:X}", "Ngày {0:x}"], ["prose", "Next {Day} please", "???"]])
+    assert [(i.key, i.locale, i.status, i.expected) for i in report.issues] == [
+        ("unknown", "vi", "wrong", "Ngày {0:X}")]
+    assert report.checked_cells == report.unmapped_cells == 2
 
 
 def test_ambiguous_candidates_require_key_context(tmp_path, data):
