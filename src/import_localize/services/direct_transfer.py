@@ -1,8 +1,11 @@
 """Snapshot a direct Unity/Sheet transfer, then apply exactly the reviewed rows."""
 from __future__ import annotations
 
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
+from threading import Event
 from typing import Literal
 
 from import_localize.models.import_job import CsvBundle, ImportJob
@@ -38,6 +41,55 @@ class TransferPlan:
     files: LocalePlan = field(default_factory=lambda: LocalePlan([], {}), repr=False)
 
 
+def _preview_inputs(connection, paths, role, tabs, cancel_callback):
+    """Overlap fresh tab reads with local work, retaining at most one window of assets."""
+    seen = set()
+    pending = deque()
+    stopped = Event()
+
+    def cancelled():
+        return stopped.is_set() or bool(cancel_callback and cancel_callback())
+
+    def finish_next():
+        asset, key, tab, future = pending.popleft()
+        if future is None:
+            return asset, key, tab, None
+        while not future.done():
+            sheets._check_cancel(cancel_callback)
+            wait((future,), timeout=sheets.GOOGLE_CANCEL_POLL_SECONDS)
+        return asset, key, tab, future.result()
+
+    limit = sheets.MAX_PARALLEL_EXPORT_DOWNLOADS
+    pool = ThreadPoolExecutor(max_workers=limit, thread_name_prefix="sheet-preview")
+    try:
+        for path in paths:
+            sheets._check_cancel(cancel_callback)
+            asset = read_asset(Path(path))
+            try:
+                key = validate_asset_language(asset.path, asset.languages)
+            except TransferFileError as exc:
+                raise UnityLocaleError(str(exc)) from exc
+            code = asset.languages[0]["Code"]
+            if key in seen:
+                raise UnityLocaleError(f"Nhiều asset có cùng mã {code}. Chỉ chọn một asset cho mỗi ngôn ngữ.")
+            seen.add(key)
+            matches = tabs.get(key, [])
+            if len(matches) > 1:
+                raise UnityLocaleError(f"Nhiều tab {role}_ có cùng mã {code}: " + ", ".join(t.title for t in matches))
+            tab = matches[0] if matches else None
+            if tab is None and role == "export":
+                raise UnityLocaleError(f"{asset.path.name}: không tìm thấy tab {role}_{code} trong {connection.spreadsheet_name}.")
+            future = pool.submit(sheets.read_worksheet_csv, connection, tab, cancel_callback=cancelled) if tab else None
+            pending.append((asset, key, tab, future))
+            if len(pending) == limit:
+                yield finish_next()
+        while pending:
+            yield finish_next()
+    finally:
+        stopped.set()
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
 def prepare_transfer(direction, spreadsheet_url: str, asset_paths: list[Path], *,
                      value_input_option="RAW", asset_folder="", progress_callback=None,
                      cancel_callback=None, annotations=None, mapping_path=None) -> TransferPlan:
@@ -55,23 +107,11 @@ def prepare_transfer(direction, spreadsheet_url: str, asset_paths: list[Path], *
     role = "upload" if direction == "upload" else "export"
     prefix = role + "_"
     tabs = sheets.transfer_tabs(connection, role)
-    seen = set()
     upload_targets = []
-    for i, path in enumerate(asset_paths, 1):
+    sheets._progress(progress_callback, 0, f"Đang đọc asset và các tab {prefix}* để so sánh…")
+    for i, (asset, key, tab, payload) in enumerate(_preview_inputs(connection, asset_paths, role, tabs, cancel_callback), 1):
         sheets._check_cancel(cancel_callback)
-        asset = read_asset(Path(path))
-        try:
-            key = validate_asset_language(asset.path, asset.languages)
-        except TransferFileError as exc:
-            raise UnityLocaleError(str(exc)) from exc
         code = asset.languages[0]["Code"]
-        if key in seen:
-            raise UnityLocaleError(f"Nhiều asset có cùng mã {code}. Chỉ chọn một asset cho mỗi ngôn ngữ.")
-        seen.add(key)
-        matches = tabs.get(key, [])
-        if len(matches) > 1:
-            raise UnityLocaleError(f"Nhiều tab {prefix} có cùng mã {code}: " + ", ".join(t.title for t in matches))
-        tab = matches[0] if matches else None
         name = tab.title if tab else validate_worksheet_title(prefix + code)
         if direction == "upload":
             job = ImportJob((str(asset.path),), spreadsheet_url, sheet_name=name,
@@ -88,7 +128,6 @@ def prepare_transfer(direction, spreadsheet_url: str, asset_paths: list[Path], *
             summary = f"{action} {name} · {count} dòng"
             old_rows = [bundle.header]
             if tab is not None:
-                payload = sheets.read_worksheet_csv(connection, tab, cancel_callback=cancel_callback)
                 if payload.decode("utf-8-sig").strip():
                     old_rows = parse_locale_csv(payload, name, ",")
                     validate_csv_header(old_rows[0], key, name, language_name=asset.languages[0]["Name"])
@@ -97,9 +136,6 @@ def prepare_transfer(direction, spreadsheet_url: str, asset_paths: list[Path], *
                 summary += f" · bỏ {removed} dòng trùng key"
             upload_targets.append((asset.path, name, count, summary, tab.id if tab else None, old_rows, len(asset.terms)))
         else:
-            if tab is None:
-                raise UnityLocaleError(f"{asset.path.name}: không tìm thấy tab {name} trong {connection.spreadsheet_name}.")
-            payload = sheets.read_worksheet_csv(connection, tab, cancel_callback=cancel_callback)
             rows = parse_locale_csv(payload, name, ",")
             try:
                 validate_csv_header(rows[0], key, name, language_name=asset.languages[0]["Name"])

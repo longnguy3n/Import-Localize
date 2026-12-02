@@ -1,4 +1,5 @@
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 
 import pytest
@@ -58,6 +59,29 @@ def test_direct_upload_matches_csv_route_and_preserves_preview(world, tmp_path):
     assert state.writes == [("upload_en", expected.header, expected.rows, "RAW")]
     assert expected.rows[0][0] == "001"
     assert WRONG_LANGUAGE in expected.rows[0][2]
+
+
+@pytest.mark.parametrize(("direction", "role"), [("upload", "upload"), ("download", "export")])
+def test_preview_overlaps_tab_reads_and_keeps_asset_order(world, monkeypatch, direction, role):
+    state, english = world
+    vietnamese = english.with_name("locale_vi.asset")
+    vietnamese.write_text(ASSET.replace("Code: en", "Code: vi").replace("Name: English", "Name: Vietnamese"))
+    state.tabs = [SimpleNamespace(id=2, title=f"{role}_vi"), SimpleNamespace(id=1, title=f"{role}_en")]
+    ready = Barrier(2)
+
+    def fetch(connection, tab, **kwargs):
+        ready.wait(timeout=5)
+        code = tab.title.split("_")[1]
+        return f"Key,Type,Desc,{code}\n001,Text,,{code}\n".encode()
+
+    monkeypatch.setattr(sheets, "read_worksheet_csv", fetch)
+    plan = direct.prepare_transfer(direction, "url", [english, vietnamese])
+    assert [(pair.tab_id, pair.asset_path) for pair in plan.pairs] == [(1, english), (2, vietnamese)]
+    for pair, code in zip(plan.pairs, ("en", "vi"), strict=True):
+        detail = next(change for change in pair.stats.details if change.key == "001")
+        sheet_fields = detail.before if direction == "upload" else detail.after
+        assert code in sheet_fields[0].values()
+    assert not state.writes
 
 
 def test_direct_download_applies_reviewed_snapshot_and_backup(world, tmp_path):

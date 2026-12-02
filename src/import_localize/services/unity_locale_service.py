@@ -272,8 +272,13 @@ def _section_records(section: str, name: str):
     must not make us reuse a raw Languages field whose value is actually empty.
     """
     loader = getattr(yaml, "CBaseLoader", yaml.BaseLoader)
-    values = yaml.load(section, Loader=loader)[name]
-    nodes = yaml.compose(section, Loader=loader).value[0][1]
+    parser = loader(section)
+    try:
+        root = parser.get_single_node()
+        nodes = root.value[0][1]
+        values = parser.construct_document(root)[name]
+    finally:
+        parser.dispose()
     if not values:
         return section, []
     offsets = [0]
@@ -281,7 +286,7 @@ def _section_records(section: str, name: str):
         offsets.append(offsets[-1] + len(line))
     starts = [offsets[node.start_mark.line] for node in nodes.value]
     if len(set(starts)) != len(values) or any(
-            not section[start:].startswith("    - ") for start in starts):
+            not section.startswith("    - ", start) for start in starts):
         raise UnityLocaleError(f"{name}: cần danh sách YAML theo dòng như Unity.")
     records = []
     for value, node, start, end in zip(values, nodes.value, starts, starts[1:] + [len(section)]):
@@ -302,24 +307,31 @@ def _replace_section(asset: LocaleAsset, name: str, items: list[dict], newline: 
     """
     original = asset.text[slice(*asset.spans[name])]
     header, old_records = _section_records(original, name)
-    generated = _render_section(name, items, newline)
-    new_header, new_records = _section_records(generated, name)
     identity = "Term" if name == "mTerms" else "Code"
     by_key = {}
     for record in old_records:
         by_key.setdefault(record[0][identity], []).append(record)
-    result = []
-    for value, raw, fields in new_records:
+    result = [""] * len(items)
+    pending = []
+    for pos, item in enumerate(items):
+        value = _yaml_values(item)
         candidates = by_key.get(value[identity], [])
         equal = next((old for old in candidates if old[0] == value), None)
         if equal is not None:
-            result.append(equal[1])
-        elif candidates and tuple(candidates[0][0]) == tuple(value):
-            old_value, _, old_fields = candidates[0]
-            result.append("".join(old_fields[key] if old_value[key] == value[key] else fields[key]
-                                  for key in value))
+            result[pos] = equal[1]
         else:
-            result.append(raw)
+            pending.append((pos, item, candidates))
+    if not pending and old_records:
+        return header + "".join(result)
+    generated = _render_section(name, [item for _, item, _ in pending], newline)
+    new_header, new_records = _section_records(generated, name)
+    for (pos, _, candidates), (value, raw, fields) in zip(pending, new_records, strict=True):
+        if candidates and tuple(candidates[0][0]) == tuple(value):
+            old_value, _, old_fields = candidates[0]
+            result[pos] = "".join(old_fields[key] if old_value[key] == value[key] else fields[key]
+                                  for key in value)
+        else:
+            result[pos] = raw
     return (header if old_records else new_header) + "".join(result)
 
 
