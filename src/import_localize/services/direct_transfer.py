@@ -132,7 +132,7 @@ def prepare_transfer(direction, spreadsheet_url: str, asset_paths: list[Path], *
             plan.pairs.append(TransferPair(asset.path, name, count, summary, tab.id, stats))
         sheets._progress(progress_callback, i * 100 // len(asset_paths), f"Đã xem trước {name}")
     if direction == "upload":
-        clean_upload_mapping(plan.uploads, mapping_path, cancel_callback)
+        clean_upload_mapping(plan.uploads, mapping_path, cancel_callback, asset_folder)
         for target, (bundle, _) in zip(upload_targets, plan.uploads):
             path, name, count, summary, tab_id, old_rows, terms = target
             stats = export_change_stats(old_rows, [bundle.header, *bundle.rows], terms, "dòng Sheet")

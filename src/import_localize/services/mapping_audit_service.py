@@ -18,6 +18,8 @@ from pathlib import Path
 from import_localize.app.paths import ASSETS_DIR
 from .audit_csv_source import audit_reader
 from .desc_annotations import locales_for_table
+from .transfer_files import scan_folder, validate_asset_language
+from .unity_locale_service import read_asset, term_translations
 
 CORE_LOCALES = ("en", "vi", "pt-BR")
 PROTECTED = re.compile(r"<[^>]*>|\{[^{}]*\}|(?<!\w)[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+(?!\w)")
@@ -111,6 +113,10 @@ def _validate(value, schema, root, location="mapping"):
             raise ValueError(f"{location}: trường chưa được hỗ trợ")
         for name in value.keys() & props.keys():
             _validate(value[name], props[name], root, f"{location}.{name}")
+        extra_schema = schema.get("additionalProperties")
+        if isinstance(extra_schema, dict):
+            for name in value.keys() - props.keys():
+                _validate(value[name], extra_schema, root, f"{location}.{name}")
     elif isinstance(value, list):
         if len(value) < schema.get("minItems", 0):
             raise ValueError(f"{location}: danh sách rỗng")
@@ -155,6 +161,9 @@ def load_mapping(path: Path) -> dict:
     for rule in [*data["key_overrides"], *data["abbreviations"]]:
         if rule["entry_id"] not in ids:
             raise ValueError(f"Mapping tham chiếu ID không tồn tại: {rule['entry_id']}")
+    for rule in data["abbreviations"]:
+        if not rule["expansions"].keys() <= locales:
+            raise ValueError("Mapping có viết tắt dùng ngôn ngữ chưa khai báo trong mapping.locales")
     for name in ("key_overrides", "derivation_rules"):
         rule_ids = [r["id"] for r in data[name]]
         if len(rule_ids) != len(set(rule_ids)):
@@ -224,6 +233,35 @@ class MappingRecord:
     key: str
     values: dict[str, str]
     family: tuple
+
+
+def mapping_asset_paths(folder):
+    result = scan_folder(folder, "unity")
+    if result.issues:
+        raise ValueError("\n".join(result.issues))
+    return list(result.paths)
+
+
+def _read_asset_records(path, locales, cancel_callback, keys, skip_unmapped):
+    asset = read_asset(path)
+    code = validate_asset_language(path, asset.languages)
+    locale = next((name for name in locales if name.casefold() == code), None)
+    if locale is None:
+        if skip_unmapped:
+            return []
+        raise ValueError(f"{path.name}: mã {code} chưa có trong mapping.locales.")
+    family = _family(path)
+    records = []
+    for position, term in enumerate(asset.terms, 1):
+        if cancel_callback and cancel_callback():
+            raise CancelledError()
+        for key, values in term_translations(term, asset.specialization_rows):
+            key = key.replace("\\n", "\n")
+            if not key:
+                raise ValueError(f"{path.name} · Term {position}: thiếu key.")
+            if keys is None or key in keys:
+                records.append(MappingRecord(path, position, key, {locale: values[0].replace("\\n", "\n")}, family))
+    return records
 
 
 def _read_csv(path, locales, cancel_callback, data, skip_unmapped_tables):
@@ -347,7 +385,7 @@ def _audit_cell(index, row, locale, actual, source_locale, source, source_proble
 
 
 def audit_mapping(mapping_path: Path, csv_paths: list[Path], progress_callback=None, cancel_callback=None, *, sources=None,
-                  skip_unmapped_tables=False) -> MappingReport:
+                  skip_unmapped_tables=False, asset_keys=None) -> MappingReport:
     mapping_path = Path(mapping_path).expanduser().resolve()
     index = MappingIndex(load_mapping(mapping_path))
     locales = index.data["locales"]
@@ -361,7 +399,12 @@ def audit_mapping(mapping_path: Path, csv_paths: list[Path], progress_callback=N
             raise CancelledError()
         report.files.append(path)
         try:
-            rows.extend(_read_csv(path, locales, cancel_callback, sources[path] if sources is not None else None, skip_unmapped_tables))
+            if sources is None and path.suffix.casefold() == ".asset":
+                if progress_callback:
+                    progress_callback(len(report.files) - 1, len(paths), f"Đang đọc {path.name}")
+                rows.extend(_read_asset_records(path, locales, cancel_callback, asset_keys, skip_unmapped_tables))
+            else:
+                rows.extend(_read_csv(path, locales, cancel_callback, sources[path] if sources is not None else None, skip_unmapped_tables))
         except (OSError, UnicodeError, ValueError, csv.Error, RuntimeError) as exc:
             if isinstance(exc, CancelledError):
                 raise

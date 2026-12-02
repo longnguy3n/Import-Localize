@@ -31,6 +31,7 @@ def test_upload_rechecks_chinese_mapping_markers_separately(tmp_path):
     from pathlib import Path
     from import_localize.models.import_job import CsvBundle, ImportJob
     from import_localize.services.desc_annotations import clean_upload_mapping
+    from test_unity_locale import ASSET
 
     data = json.loads((Path(__file__).parent / "fixtures/mapping_v2.json").read_text(encoding="utf-8"))
     data["locales"].extend(["zh-CN", "zh-TW"])
@@ -42,5 +43,10 @@ def test_upload_rechecks_chinese_mapping_markers_separately(tmp_path):
                                ("zh-TW", "Chinese (Traditional)", "伤害"), ("ko", "Korean", "미확인")):
         bundle = CsvBundle(header=["Key", "Desc", label], rows=[["skill", WRONG_MAPPING, value]])
         plans.append((bundle, ImportJob((), "", sheet_name="upload_" + code)))
-    clean_upload_mapping(plans, mapping, None)
+        (tmp_path / f"locale_{code}.asset").write_text(ASSET.replace("Name: English", f"Name: {label}")
+            .replace("Code: en", f"Code: {code}").replace("Term: 001", "Term: skill")
+            .replace("- yes", "- " + value), encoding="utf-8")
+    # A stale CSV has the canonical Taiwanese spelling, but Unity does not.
+    plans[2][0].rows[0][-1] = "傷害"
+    clean_upload_mapping(plans, mapping, None, tmp_path)
     assert [bundle.rows[0][1] for bundle, _ in plans] == ["", "", WRONG_MAPPING, WRONG_MAPPING]

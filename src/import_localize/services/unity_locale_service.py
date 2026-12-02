@@ -573,6 +573,14 @@ def prepare_export_pairs(asset_paths: list[Path], csv_paths: list[Path], delimit
     return LocalePlan(changes, sources, folders)
 
 
+def term_translations(term, specialization_rows):
+    variants = dict.fromkeys(s for text in term["Languages"] for s in _specializations(text)) if specialization_rows else {None: None}
+    for variant in variants:
+        key = term["Term"] + (f"[{variant}]" if variant not in (None, "Any") else "")
+        values = [_get_translation(t, variant) if variant else t for t in term["Languages"]]
+        yield key, values
+
+
 def export_rows(asset: LocaleAsset, *, annotations=None) -> list[list[str]]:
     headers = []
     for language in asset.languages:
@@ -582,10 +590,7 @@ def export_rows(asset: LocaleAsset, *, annotations=None) -> list[list[str]]:
     rows = [["Key", "Type", "Desc", *headers]]
     terms = sorted(asset.terms, key=lambda t: t["Term"].encode("utf-16-be")) if asset.sort_rows else asset.terms
     for term in terms:
-        specializations = dict.fromkeys(s for text in term["Languages"] for s in _specializations(text)) if asset.specialization_rows else {None: None}
-        for specialization in specializations:
-            key = term["Term"] + (f"[{specialization}]" if specialization not in (None, "Any") else "")
-            values = [_get_translation(t, specialization) if specialization else t for t in term["Languages"]]
+        for key, values in term_translations(term, asset.specialization_rows):
             row = [key, TERM_TYPES[int(term.get("TermType", 0))], term.get("Description", ""), *values]
             rows.append([v.replace("\\n", "\n") for v in row])
     if annotations is not None:

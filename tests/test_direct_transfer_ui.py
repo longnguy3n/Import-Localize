@@ -1,5 +1,4 @@
 import csv
-import io
 from pathlib import Path
 from threading import Event
 
@@ -40,8 +39,7 @@ def test_direct_review_preview_snapshot_and_submit(app, tmp_path, monkeypatch):
 
     def audit(kind, parent, received_settings, sources, received_marks):
         assert kind == "mapping" and received_settings is settings
-        rows = list(csv.reader(io.StringIO(sources[Path("upload_en.csv")].decode("utf-8-sig"))))
-        assert rows[1] == ["001", "Text", "old description", "yes"]
+        assert sources is None  # The dialog scans the shared Unity folder on demand.
         assert received_marks is marks
         received_marks.set_mark("en", "001", WRONG_MAPPING)
 
@@ -106,7 +104,7 @@ def test_offline_asset_audit_marks_follow_csv_export(app, tmp_path, monkeypatch)
     marks = DescAnnotations()
     def review(kind, parent, settings, sources, annotations):
         assert not dest.exists()
-        assert kind == "mapping" and list(sources) == [Path("upload_en.csv")]
+        assert kind == "mapping" and sources is None
         annotations.set_mark("en", "001", WRONG_MAPPING)
     monkeypatch.setattr(unity_locale_dialog, "review_sources", review)
     monkeypatch.setattr(unity_locale_dialog, "USER_CONFIG_DIR", tmp_path / "config")

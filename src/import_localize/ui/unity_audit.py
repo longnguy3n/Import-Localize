@@ -28,7 +28,11 @@ def asset_audit_sources(paths, progress=None, cancelled=None, *, check_language=
 def review_sources(kind, parent, settings, sources, annotations):
     if kind == "mapping":
         from .mapping_dialog import MappingDialog
-        dialog = MappingDialog(settings, parent=parent, sources=sources, annotations=annotations)
+        from import_localize.services.transfer_files import scan_folder
+        scan = scan_folder(settings.unity_folder, "unity")
+        dialog = MappingDialog(settings, scan.paths, parent, annotations=annotations, unity_assets=True)
+        if scan.issues:
+            dialog.status.setText("\n".join(scan.issues))
     else:
         from .csv_language_dialog import CsvLanguageDialog
         dialog = CsvLanguageDialog(parent=parent, sources=sources, annotations=annotations)

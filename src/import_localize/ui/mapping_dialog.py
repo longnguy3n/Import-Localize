@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
 from .audit_results import AuditResults
 from .line_diff import field_diff
 from .feature_workspace import start_feature_worker
-from .unity_audit import asset_audit_sources
+from import_localize.services.mapping_audit_service import mapping_asset_paths
 
 
 def snapshots(paths):
@@ -35,11 +35,11 @@ def snapshots(paths):
 class MappingWorker(QThread):
     progress = Signal(int, int, str)
 
-    def __init__(self, mapping, paths, *, sources=None, parent=None, unity_assets=False):
+    def __init__(self, mapping, paths, *, sources=None, parent=None, unity_folder=""):
         super().__init__(parent)
         self.mapping, self.paths = Path(mapping), list(map(Path, paths))
         self.sources = sources
-        self.unity_assets = unity_assets
+        self.unity_folder = unity_folder
         self.snapshot = None
         self.result = None
         self.error = ""
@@ -49,13 +49,9 @@ class MappingWorker(QThread):
             from import_localize.services.mapping_audit_service import audit_mapping
             inputs = [self.mapping] if self.sources is not None else [self.mapping, *self.paths]
             before = snapshots(inputs)
-            sources = self.sources
-            if self.unity_assets:
-                sources = asset_audit_sources(self.paths, lambda n, text: self.progress.emit(n, 100, text),
-                                              self.isInterruptionRequested, check_language=True)
-            self.result = audit_mapping(self.mapping, self.paths, sources=sources,
+            self.result = audit_mapping(self.mapping, self.paths, sources=self.sources,
                 progress_callback=self.progress.emit, cancel_callback=self.isInterruptionRequested)
-            if snapshots(inputs) != before:
+            if snapshots(inputs) != before or (self.unity_folder and mapping_asset_paths(self.unity_folder) != self.paths):
                 raise ValueError("Dữ liệu đã thay đổi trong lúc kiểm tra. Hãy kiểm tra lại.")
             self.snapshot = before
         except Exception as exc:
@@ -151,7 +147,11 @@ class MappingDialog(QDialog):
         self.annotations = annotations if annotations is not None else DescAnnotations()
         self.sources = sources
         self.unity_assets = unity_assets
-        self.paths = list(sources) if sources is not None else list(dict.fromkeys(Path(p) for p in (settings.mapping_csv_files if paths is None else paths)))
+        self.position_label = "Term" if unity_assets else "Dòng"
+        if unity_assets:
+            self.paths = list(paths or [])
+        else:
+            self.paths = list(sources) if sources is not None else list(dict.fromkeys(Path(p) for p in (settings.mapping_csv_files if paths is None else paths)))
         self.report = None
         self.snapshot = None
         self.worker = None
@@ -222,7 +222,7 @@ class MappingDialog(QDialog):
         self.files_button = QPushButton("Chọn nhiều CSV…")
         for button in (self.folder_button, self.files_button):
             actions.addWidget(button)
-        if self.sources is not None:
+        if self.sources is not None or self.unity_assets:
             self.folder_button.hide()
             self.files_button.hide()
         actions.addStretch()
@@ -549,11 +549,24 @@ class MappingDialog(QDialog):
     def scan(self):
         if self.worker:
             return
+        if self.unity_assets:
+            try:
+                self.paths = mapping_asset_paths(self.settings.unity_folder)
+            except ValueError as exc:
+                self.paths = []
+                self.invalidate()
+                self.status.setText(str(exc))
+                return
+            self.invalidate()
+            if not self.paths:
+                self.status.setText("Chọn thư mục Unity chứa locale_*.asset trong Thư mục truyền dữ liệu.")
+                return
         if not self.mapping_edit.text().strip() or not self.paths:
             self.status.setText("Chọn mapping.json và ít nhất một tệp nguồn trước khi kiểm tra.")
             return
         self.invalidate()
-        self.launch(MappingWorker(self.mapping_edit.text().strip(), self.paths, sources=self.sources, parent=self, unity_assets=self.unity_assets))
+        self.launch(MappingWorker(self.mapping_edit.text().strip(), self.paths, sources=self.sources, parent=self,
+                                  unity_folder=self.settings.unity_folder if self.unity_assets else ""))
 
     def stop(self):
         if self.worker:
@@ -682,7 +695,7 @@ class MappingDialog(QDialog):
                 if len(refs) == 1:
                     values.append(refs[0][2] or "[Ô trống]")
                 elif refs:
-                    values.append("\n\n".join(f"{locale} · Dòng {line}\n{value or '[Ô trống]'}" for locale, line, value in refs))
+                    values.append("\n\n".join(f"{locale} · {self.position_label} {line}\n{value or '[Ô trống]'}" for locale, line, value in refs))
                 else:
                     values.append("[Không đọc được file]" if str(file_path) in self.report.errors else "[Không có key trong file]")
             values.append("\n".join(dict.fromkeys(f"{i.locale}: {i.expected or '[Cần ngữ cảnh]'} — {i.reason}" for i in issues)))
@@ -703,7 +716,7 @@ class MappingDialog(QDialog):
                     file_path = self.report.files[col - 4]
                     refs = [(locale, line, v) for locale, entries in self.references[key].items()
                             for p, line, v in entries if p == file_path]
-                    item.setToolTip(str(file_path) + "\n\n" + "\n\n".join(f"{locale} · Dòng {line}\n{v}" for locale, line, v in refs))
+                    item.setToolTip(str(file_path) + "\n\n" + "\n\n".join(f"{locale} · {self.position_label} {line}\n{v}" for locale, line, v in refs))
                 self.issues_table.setItem(row, col, item)
             self.set_mark_cell(row, key)
         self.issues_table.fit_content()
@@ -726,7 +739,7 @@ class MappingDialog(QDialog):
     def comparison_html(self, key, full):
         parts = []
         for issue in self.key_issues[key]:
-            parts.append(f"<b>{escape(issue.locale)} · {escape(issue.path.name)} · Dòng {issue.line}</b>"
+            parts.append(f"<b>{escape(issue.locale)} · {escape(issue.path.name)} · {self.position_label} {issue.line}</b>"
                          f"<p>{escape(issue.reason)}</p>")
             if getattr(issue, "whole_label", False):
                 parts.append("<p>− Nhãn hiện tại / + Mapping chuẩn</p>")
@@ -738,7 +751,7 @@ class MappingDialog(QDialog):
             lines.append(f"\n{file_path} — Tham chiếu")
             refs = [(locale, line, v) for locale, entries in self.references[key].items()
                     for p, line, v in entries if p == file_path]
-            lines.extend(f"{locale} · Dòng {line}\n{value or '[Ô trống]'}" for locale, line, value in refs)
+            lines.extend(f"{locale} · {self.position_label} {line}\n{value or '[Ô trống]'}" for locale, line, value in refs)
             if not refs:
                 lines.append("Không có key trong file này.")
         for issue in self.key_issues[key]:
@@ -776,7 +789,11 @@ class MappingDialog(QDialog):
     def set_desc_marks(self, enabled):
         if self.worker or not self.report or not self.selected_keys:
             return
-        if self.snapshot is not None and snapshots(self.snapshot) != self.snapshot:
+        try:
+            files_changed = self.unity_assets and mapping_asset_paths(self.settings.unity_folder) != self.paths
+        except ValueError:
+            files_changed = True
+        if self.snapshot is not None and (files_changed or snapshots(self.snapshot) != self.snapshot):
             self.status.setText("Mapping hoặc tệp nguồn đã thay đổi. Hãy kiểm tra lại.")
             self.focus_status.setText(self.status.text())
             self.focus_status.setVisible(self.focus_mode)

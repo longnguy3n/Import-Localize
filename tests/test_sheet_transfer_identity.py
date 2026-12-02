@@ -44,9 +44,10 @@ def test_single_sheet_cannot_bypass_filename_or_language(tmp_path, monkeypatch, 
     with pytest.raises((CsvImportError, TransferFileError)):
         worker._run_upload(SimpleNamespace(spreadsheet_name="Book"))
 
-def test_upload_rechecks_old_mapping_desc_against_current_sibling_csvs(tmp_path, monkeypatch):
+def test_upload_rechecks_old_mapping_desc_against_unity(tmp_path, monkeypatch):
     from pathlib import Path
     from import_localize.services.desc_annotations import DescAnnotations, WRONG_MAPPING
+    from test_unity_locale import ASSET
     import csv
 
     paths = []
@@ -54,6 +55,10 @@ def test_upload_rechecks_old_mapping_desc_against_current_sibling_csvs(tmp_path,
                                ("vi", "Vietnamese", ("Gây ST", "Gây sát thương"))):
         path = tmp_path / f"upload_{code}.csv"
         paths.append(str(path))
+        (tmp_path / f"locale_{code}.asset").write_text(ASSET.replace("Name: English", f"Name: {lang}")
+            .replace("Code: en", f"Code: {code}").replace("Term: 001", "Term: fixed")
+            .replace("Term: obsolete", "Term: pending").replace("- yes", "- " + values[0])
+            .replace("- Delete me", "- " + values[1]), encoding="utf-8")
         with path.open("w", encoding="utf-8", newline="") as stream:
             writer = csv.writer(stream)
             writer.writerow(["Key", "Desc", lang])
@@ -62,7 +67,7 @@ def test_upload_rechecks_old_mapping_desc_against_current_sibling_csvs(tmp_path,
     notes = DescAnnotations()
     notes.set_mark("vi", "fixed", WRONG_MAPPING)
     worker = import_worker.ImportWorker(ImportJob(tuple(paths), "url"), annotations=notes,
-        mapping_path=Path(__file__).parent / "fixtures/mapping_v2.json")
+        mapping_path=Path(__file__).parent / "fixtures/mapping_v2.json", unity_folder=str(tmp_path))
     monkeypatch.setattr(import_worker, "transfer_tabs", lambda *_: {})
     monkeypatch.setattr(import_worker, "validate_upload_headers", lambda *a, **kw: None)
     writes = []

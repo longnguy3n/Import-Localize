@@ -488,7 +488,9 @@ class UnityLocaleDialog(QDialog):
         open_child_feature(self, dialog, lambda: self.set_assets([Path(p) for p in self.settings.unity_asset_files]))
 
     def review_mapping(self):
-        self.start_audit("mapping")
+        if not self.worker:
+            self.invalidate()
+            review_sources("mapping", self, self.settings, None, self.desc_annotations)
 
     def review_language(self):
         self.start_audit("language")

@@ -286,13 +286,12 @@ class MainWindow(QMainWindow):
         self.csv_tools_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(self.csv_tools_button)
         self.audit_source_actions = {}
-        for kind, label, callback in (("mapping", "Kiểm tra mapping", self.check_mapping),
-                                      ("language", "Nhận diện ngôn ngữ", self.check_csv_languages)):
-            submenu = menu.addMenu(label)
-            for role, title in TransferFoldersCard.roles.items():
-                action = submenu.addAction(title)
-                action.triggered.connect(lambda checked=False, r=role, check=callback: check(r))
-                self.audit_source_actions[kind, role] = action
+        self.mapping_action = menu.addAction("Kiểm tra mapping", self.check_mapping)
+        submenu = menu.addMenu("Nhận diện ngôn ngữ")
+        for role, title in TransferFoldersCard.roles.items():
+            action = submenu.addAction(title)
+            action.triggered.connect(lambda checked=False, r=role: self.check_csv_languages(r))
+            self.audit_source_actions["language", role] = action
         self.duplicate_action = menu.addAction("Kiểm tra key trùng trong asset…", self.check_asset_duplicates)
         self.cleanup_desc_action = menu.addAction("Gỡ Desc trong Unity…", self.clean_unity_desc)
         self.compare_action = menu.addAction("So sánh hai CSV…", self.compare_selected_files)
@@ -1002,15 +1001,16 @@ class MainWindow(QMainWindow):
                 dialog.setWindowTitle("Nhận diện ngôn ngữ · " + TransferFoldersCard.roles[role])
                 self.open_audit_popup(dialog)
 
-    def check_mapping(self, role="upload") -> None:
+    def check_mapping(self) -> None:
         if self._csv_audit_available():
             from .mapping_dialog import MappingDialog
-            paths, issues = self.folder_card.results[role]
-            if not issues:
-                dialog = MappingDialog(self.settings, paths, self, annotations=self.desc_annotations,
-                                       unity_assets=role == "unity")
-                dialog.setWindowTitle("Kiểm tra mapping · " + TransferFoldersCard.roles[role])
-                self.open_audit_popup(dialog)
+            self._scan_transfer_folder("unity")
+            paths, issues = self.folder_card.results["unity"]
+            dialog = MappingDialog(self.settings, paths, self, annotations=self.desc_annotations, unity_assets=True)
+            dialog.setWindowTitle("Kiểm tra mapping · Unity locale")
+            if issues:
+                dialog.status.setText("\n".join(issues))
+            self.open_audit_popup(dialog)
 
     def check_asset_duplicates(self) -> None:
         if not self._csv_audit_available():
@@ -1123,7 +1123,7 @@ class MainWindow(QMainWindow):
 
         mapping = upload_mapping_path(self.settings)
         worker = ImportWorker(job, self, annotations=self.desc_annotations.snapshot(include_verified=not mapping),
-                              mapping_path=mapping)
+                              mapping_path=mapping, unity_folder=self.settings.unity_folder)
         self.worker = worker
         worker.progress_changed.connect(self.on_progress)
         worker.log_emitted.connect(self.append_log)

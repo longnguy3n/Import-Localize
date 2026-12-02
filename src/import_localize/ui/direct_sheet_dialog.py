@@ -305,7 +305,9 @@ class DirectSheetDialog(QDialog):
         ))
 
     def check_mapping(self):
-        self.review("mapping")
+        if not self.worker:
+            self.invalidate()
+            review_sources("mapping", self, self.settings, None, self.annotations)
 
     def check_language(self):
         self.review("language")

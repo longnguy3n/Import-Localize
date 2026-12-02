@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import re
-import csv
-import io
 from pathlib import Path
 
 
@@ -24,11 +22,11 @@ def upload_mapping_path(settings):
             return candidate
 
 
-def clean_upload_mapping(plans, mapping_path, cancel_callback):
-    """Recheck only marked keys, using the outgoing translations across upload tabs."""
-    if not mapping_path:
+def clean_upload_mapping(plans, mapping_path, cancel_callback, unity_folder):
+    """Clear outgoing markers only for text verified against the current Unity assets."""
+    if not mapping_path or not unity_folder:
         return
-    from .mapping_audit_service import audit_mapping
+    from .mapping_audit_service import audit_mapping, mapping_asset_paths
 
     keys = set()
     tables = []
@@ -43,14 +41,8 @@ def clean_upload_mapping(plans, mapping_path, cancel_callback):
             keys.update(row[key] for row in bundle.rows if any(line.strip() == WRONG_MAPPING for line in row[desc].splitlines()))
     if not keys:
         return
-    sources = {}
-    for bundle, job, key in tables:
-        stream = io.StringIO(newline="")
-        writer = csv.writer(stream)
-        writer.writerow(bundle.header)
-        writer.writerows(row for row in bundle.rows if row[key] in keys)
-        sources[Path(job.sheet_name + ".csv")] = stream.getvalue().encode("utf-8")
-    report = audit_mapping(Path(mapping_path), [], sources=sources, cancel_callback=cancel_callback, skip_unmapped_tables=True)
+    paths = mapping_asset_paths(unity_folder)
+    report = audit_mapping(Path(mapping_path), paths, cancel_callback=cancel_callback, skip_unmapped_tables=True, asset_keys=keys)
     verified = DescAnnotations()
     verified.reconcile_mapping(report)
     for bundle, job, _ in tables:

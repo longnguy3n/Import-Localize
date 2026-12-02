@@ -166,10 +166,14 @@ def run_self_test(report_path: str) -> int:
                     "aliases": {"en": [], "vi": [], "pt-BR": []},
                     "keys": ["cf_damage_title"], "context_required": False, "variants": [], "rejected": []}],
             }), encoding="utf-8")
-            mapped_csv = Path(directory) / "mapped.csv"
-            mapped_csv.write_text("Key,English,Vietnamese,Portuguese (Brazil)\ncf_damage_title,DMG,Wrong,DNO\n", encoding="utf-8")
+            english = locale.read_text(encoding="utf-8").replace("greeting", "cf_damage_title").replace("Hello", "DMG")
+            locale.write_text(english, encoding="utf-8")
+            vi = locale.with_name("locale_vi.asset")
+            vi.write_text(english.replace("English", "Vietnamese").replace("Code: en", "Code: vi")
+                          .replace("DMG", "Wrong"), encoding="utf-8")
             window.settings.mapping_path = str(mapping)
-            mapping_dialog = MappingDialog(window.settings, [mapped_csv], window)
+            window.settings.unity_folder = directory
+            mapping_dialog = MappingDialog(window.settings, [locale, vi], window, unity_assets=True)
             mapping_dialog.scan()
             deadline = time.monotonic() + 10
             while mapping_dialog.worker and time.monotonic() < deadline:
@@ -181,9 +185,9 @@ def run_self_test(report_path: str) -> int:
             mapping_dialog.issues_table.selectRow(0)
             assert mapping_dialog.mark_button.isEnabled()
             assert mapping_dialog.issues_table.rowCount() == 1
-            assert mapping_dialog.issues_table.columnCount() == 6
+            assert mapping_dialog.issues_table.columnCount() == 7
             assert "DMG" in mapping_dialog.issues_table.item(0, 4).text()
-            assert "DNO" in mapping_dialog.issues_table.item(0, 4).text()
+            assert "Wrong" in mapping_dialog.issues_table.item(0, 5).text()
             assert not mapping_dialog.grab().isNull(), "Mapping results could not render"
             mapping_dialog.toggle_focus_mode()
             app.processEvents()

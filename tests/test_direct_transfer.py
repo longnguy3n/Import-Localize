@@ -235,7 +235,7 @@ def test_direct_preview_and_write_drop_corrected_mapping_marker(world, tmp_path)
     source = ASSET.replace("Term: 001", "Term: cf_damage_title").replace("- yes", "- DMG").replace("old description", "Wrong mapping")
     asset.write_text(source, encoding="utf-8")
     mapping = Path(__file__).parent / "fixtures/mapping_v2.json"
-    plan = direct.prepare_transfer("upload", "url", [asset], mapping_path=mapping)
+    plan = direct.prepare_transfer("upload", "url", [asset], mapping_path=mapping, asset_folder=str(tmp_path))
     change = next(c for c in plan.pairs[0].stats.details if c.key == "cf_damage_title")
     assert change.after[0]["Desc"] == ""
     direct.apply_transfer(plan, tmp_path / "backups")

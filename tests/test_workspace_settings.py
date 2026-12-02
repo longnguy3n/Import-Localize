@@ -192,9 +192,8 @@ def test_shared_unity_mapping_reads_assets_and_keeps_active_workflow(app, tmp_pa
         page.direction_combo.setCurrentIndex(page.direction_combo.findData("upload"))
         page.plan = object()
         window.csv_tools_button.menu().aboutToShow.emit()
-        action = window.audit_source_actions["mapping", "unity"]
-        assert action.isEnabled() and "2 tệp" in action.text()
-        assert not window.audit_source_actions["mapping", "export"].isEnabled()
+        action = window.mapping_action
+        assert action.isEnabled() and action.menu() is None
         action.trigger()
         popup = window.findChild(MappingDialog)
         assert popup.paths == assets and page.audit_button.isHidden()
@@ -204,8 +203,20 @@ def test_shared_unity_mapping_reads_assets_and_keeps_active_workflow(app, tmp_pa
         popup.select_visible()
         popup.mark()
         assert window.desc_annotations.has("vi", "cf_damage_title", "Wrong mapping")
+        # Rescanning the same dialog must see changed assets and newly added locales,
+        # even if a saved CSV still contains the old translation.
+        (tmp_path / "upload_vi.csv").write_text("Key,Vietnamese\ncf_damage_title,wrong\n", encoding="utf-8")
+        assets[1].write_text(assets[1].read_text(encoding="utf-8").replace("- wrong", "- ST"), encoding="utf-8")
+        pt = tmp_path / "locale_pt-BR.asset"
+        pt.write_text(assets[0].read_text(encoding="utf-8").replace("English", "Portuguese/Brazil")
+                      .replace("Code: en", "Code: pt-BR").replace("- DMG", "- DNO"), encoding="utf-8")
+        popup.scan()
+        drain(app, popup)
+        assert set(popup.report.files) == {*assets, pt} and not popup.report.errors
+        assert "cf_damage_title" not in popup.report.wrong_keys
+        assert not window.desc_annotations.has("vi", "cf_damage_title", "Wrong mapping")
         popup.reject()
         assert window.workspace.pages == [page] and page.plan is None
-        assert not list(tmp_path.glob("*.csv"))
+        assert (tmp_path / "upload_vi.csv").read_text(encoding="utf-8").endswith(",wrong\n")
     finally:
         window.close()
