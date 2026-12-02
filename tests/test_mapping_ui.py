@@ -176,6 +176,49 @@ def test_ctrl_shift_checkboxes_filter_selection_and_fullscreen_mark(app, tmp_pat
         dialog.reject()
 
 
+def test_bulk_selection_updates_detail_once_and_restores_filtered_ranges(app, monkeypatch):
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QSignalSpy
+
+    path = Path("locale_vi.asset")
+    dialog = MappingDialog(AppSettings(), [path])
+    try:
+        data = report([path])
+        template = vars(data.issues[0])
+        keys = [f"term_{i}" for i in range(12)]
+        data.issues = [SimpleNamespace(**{**template, "key": key,
+                              "status": "review" if i % 3 == 0 else "wrong"})
+                       for i, key in enumerate(keys)]
+        dialog.report = data
+        dialog.render_report()
+        dialog.filter_combo.setCurrentIndex(dialog.filter_combo.findData("wrong"))
+        renders = []
+        comparison = dialog.comparison_html
+
+        def counted(key, full):
+            renders.append(key)
+            return comparison(key, full)
+
+        monkeypatch.setattr(dialog, "comparison_html", counted)
+        table = dialog.issues_table
+        changes = QSignalSpy(table.selectionModel().selectionChanged)
+        dialog.select_visible_button.click()
+        selected = set(dialog.visible_keys)
+        assert dialog.selected_keys == selected
+        assert changes.count() == 1 and renders == [dialog.visible_keys[0]]
+
+        dialog.reset_filters()
+        rows = {index.row() for index in table.selectionModel().selectedRows()}
+        assert {keys[row] for row in rows} == selected
+        assert all((table.item(row, 0).checkState() == Qt.CheckState.Checked) == (row in rows)
+                   for row in range(len(keys)))
+        dialog.clear_selection_button.click()
+        assert not table.selectionModel().hasSelection() and not dialog.selected_keys
+        assert dialog.detail.isHidden()
+    finally:
+        dialog.reject()
+
+
 def test_table_outer_edge_fills_viewport_and_shift_wheel_is_horizontal(app):
     from PySide6.QtCore import QPoint, QPointF, Qt
     from PySide6.QtGui import QWheelEvent

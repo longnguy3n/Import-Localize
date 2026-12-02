@@ -7,7 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 from import_localize.services.desc_annotations import DescAnnotations, WRONG_MAPPING
 
-from PySide6.QtCore import QItemSelectionModel, QSignalBlocker, QThread, QTimer, Qt, Signal, Slot
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, QSignalBlocker, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView, QComboBox, QDialog, QFileDialog, QFormLayout,
@@ -474,16 +474,28 @@ class MappingDialog(QDialog):
         self.issues_table.setItem(row, 3, item)
 
     def sync_key_selection(self):
-        self._selection_sync = True
         table = self.issues_table
-        table.clearSelection()
-        for row, key in enumerate(self.visible_keys):
-            checked = key in self.selected_keys
-            table.item(row, 0).setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
-            if checked:
-                table.selectionModel().select(table.model().index(row, 0), QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows)
+        model = table.model()
+        selection = QItemSelection()
+        start = None
+        with QSignalBlocker(table):
+            for row, key in enumerate(self.visible_keys):
+                checked = key in self.selected_keys
+                state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+                item = table.item(row, 0)
+                if item.checkState() != state:
+                    item.setCheckState(state)
+                if checked and start is None:
+                    start = row
+                elif not checked and start is not None:
+                    selection.select(model.index(start, 0), model.index(row - 1, table.columnCount() - 1))
+                    start = None
+            if start is not None:
+                selection.select(model.index(start, 0), model.index(table.rowCount() - 1, table.columnCount() - 1))
+            table.selectionModel().select(selection, QItemSelectionModel.SelectionFlag.ClearAndSelect)
         self._selection_sync = False
         self.update_selection_ui()
+        self.show_detail()
 
     def rows_selected(self):
         if self._selection_sync or not self.report:
@@ -722,17 +734,14 @@ class MappingDialog(QDialog):
         self.issues_table.fit_content()
         self.issues_table.blockSignals(False)
         self.sync_key_selection()
-        if not self.issues_table.selectionModel().hasSelection():
-            self.detail.clear()
-            self.detail.hide()
 
     def show_detail(self):
-        rows = self.issues_table.selectionModel().selectedRows()
-        if not rows or rows[0].row() >= len(self.visible_keys):
+        ranges = self.issues_table.selectionModel().selection()
+        if not ranges or ranges[0].top() >= len(self.visible_keys):
             self.detail.clear()
             self.detail.hide()
             return
-        key = self.visible_keys[rows[0].row()]
+        key = self.visible_keys[ranges[0].top()]
         self.detail.setHtml(self.comparison_html(key, False))
         self.detail.setVisible(not self.focus_mode)
 
