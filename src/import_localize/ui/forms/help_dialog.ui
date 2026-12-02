@@ -187,7 +187,8 @@
 &lt;h3&gt;Cài đặt và kiểm tra trước khi xuất&lt;/h3&gt;
 &lt;p&gt;Dán link Google Sheets hoặc Drive ở đầu màn hình rồi kiểm tra tên bảng tính. Mở &lt;b&gt;Cài đặt → Google Sheets&lt;/b&gt; để đăng nhập hoặc chỉnh kiểu nhập. Có thể mở Cài đặt và Cập nhật từ cả ba nhóm khi tác vụ đang rảnh.&lt;/p&gt;
 &lt;p&gt;Mở &lt;b&gt;Kiểm tra dữ liệu&lt;/b&gt; từ thanh chung. &lt;b&gt;Kiểm tra mapping&lt;/b&gt; đọc toàn bộ locale_*.asset trong thư mục Unity đã chọn và đối chiếu với mapping.json. Với &lt;b&gt;Nhận diện ngôn ngữ&lt;/b&gt;, chọn nguồn CSV upload, CSV export hoặc Unity locale. &lt;b&gt;Kiểm tra key trùng trong asset…&lt;/b&gt; dùng thư mục Unity locale. &lt;b&gt;So sánh hai CSV…&lt;/b&gt; cho chọn hai bản trong các thư mục CSV.&lt;/p&gt;
-&lt;p&gt;Trong kết quả kiểm tra mapping hoặc nhận diện ngôn ngữ, chọn các dòng cần đánh dấu. Khi xuất, app thêm Wrong mapping hoặc Wrong languague vào Desc của key và ngôn ngữ đã chọn. Các dấu được lưu trong phiên hiện tại theo bảng tính.&lt;/p&gt;
+&lt;p&gt;Kiểm tra độ dài bản dịch đối chiếu các asset Unity với tiếng Anh theo key. Xanh là vừa hoặc ngắn hơn, vàng là dài hơn trong ngưỡng cho phép, đỏ là vượt ngưỡng. Ngưỡng đỏ mặc định là trên 130% độ dài tiếng Anh.&lt;/p&gt;
+&lt;p&gt;Chọn dòng trong kết quả kiểm tra rồi bấm Đánh dấu Desc để thêm Wrong mapping, Wrong languague hoặc Text length vào bản xuất của key và ngôn ngữ đó. Mở Dấu Desc chờ xuất để xem hoặc gỡ dấu của bảng tính hiện tại.&lt;/p&gt;
 &lt;p&gt;Ctrl+O mở card thư mục. Ctrl+L trỏ vào ô link. F1 mở hướng dẫn.&lt;/p&gt;</string>
            </property>
            <property name="openExternalLinks">

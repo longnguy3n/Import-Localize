@@ -8,7 +8,7 @@ from test_unity_locale import ASSET
 @pytest.mark.parametrize("marks_only", [True, False])
 def test_cleanup_preserves_other_fields_and_backs_up(tmp_path, marks_only):
     path = tmp_path / "locale_en.asset"
-    text = ASSET.replace("old description", "|-\n        Lưu ý 🎲\n        Wrong mapping\n        Wrong languague")
+    text = ASSET.replace("old description", "|-\n        Lưu ý 🎲\n        Wrong mapping\n        Wrong languague\n        Text length")
     text = text.replace("Term: obsolete", "Term: 001").replace("Description:\n", "Description: new\n")
     original = ("\ufeff" + text.replace("\n", "\r\n")).encode()
     path.write_bytes(original)

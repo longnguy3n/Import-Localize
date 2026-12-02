@@ -4,12 +4,12 @@ from pathlib import Path
 
 import yaml
 
-from .desc_annotations import WRONG_LANGUAGE, WRONG_MAPPING
+from .desc_annotations import DESC_MARKS
 from .unity_locale_service import FileChange, LocalePlan, UnityLocaleError, check_folder_selections, read_asset
 
 
 def _without_marks(text):
-    marks = {WRONG_MAPPING, WRONG_LANGUAGE}
+    marks = DESC_MARKS
     lines = text.splitlines(keepends=True)
     kept = [line for line in lines if line.strip() not in marks]
     if kept and lines[-1].strip() in marks and not text.endswith(("\n", "\r")):

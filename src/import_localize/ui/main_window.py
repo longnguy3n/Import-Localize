@@ -289,6 +289,7 @@ class MainWindow(QMainWindow):
         self.pending_marks_action = menu.addAction("Dấu Desc chờ xuất…", self.show_pending_marks)
         self.audit_source_actions = {}
         self.mapping_action = menu.addAction("Kiểm tra mapping", self.check_mapping)
+        self.length_action = menu.addAction("Kiểm tra độ dài bản dịch…", self.check_translation_length)
         submenu = menu.addMenu("Nhận diện ngôn ngữ")
         for role, title in TransferFoldersCard.roles.items():
             action = submenu.addAction(title)
@@ -1011,6 +1012,18 @@ class MainWindow(QMainWindow):
                 dialog = CsvLanguageDialog(paths, self, annotations=self.desc_annotations, unity_assets=role == "unity")
                 dialog.setWindowTitle("Nhận diện ngôn ngữ · " + TransferFoldersCard.roles[role])
                 self.open_audit_popup(dialog)
+
+    def check_translation_length(self):
+        if not self._csv_audit_available():
+            return
+        if not self.settings.unity_folder:
+            self.show_transfer_folders()
+            self.statusBar().showMessage("Chọn thư mục Unity chứa các locale_*.asset để kiểm tra độ dài.", 6000)
+            return
+        from .translation_length_dialog import TranslationLengthDialog
+        dialog = TranslationLengthDialog(self.settings.unity_folder, self.desc_annotations, self)
+        self.open_audit_popup(dialog)
+        dialog.scan()
 
     def check_mapping(self) -> None:
         if self._csv_audit_available():

@@ -7,6 +7,8 @@ from pathlib import Path
 
 WRONG_MAPPING = "Wrong mapping"
 WRONG_LANGUAGE = "Wrong languague"
+TEXT_LENGTH = "Text length"
+DESC_MARKS = (WRONG_MAPPING, WRONG_LANGUAGE, TEXT_LENGTH)
 _REGIONAL_LABELS = {
     "portuguese/brazil": "pt-BR", "portuguese (brazil)": "pt-BR",
     "chinese (simplified)": "zh-CN", "chinese (traditional)": "zh-TW", "norwegian": "nb",
@@ -140,7 +142,7 @@ class DescAnnotations:
         return reason in self._marks.get((_code(locale), key), ())
 
     def set_mark(self, locale, key, reason, enabled=True):
-        if reason not in (WRONG_MAPPING, WRONG_LANGUAGE):
+        if reason not in DESC_MARKS:
             raise ValueError(f"Unknown Desc annotation: {reason}")
         if not locale or not key:
             return
@@ -193,7 +195,7 @@ class DescAnnotations:
             if not reasons:
                 continue
             existing = {line.strip() for line in desc.splitlines()}
-            extra = [label for label in (WRONG_MAPPING, WRONG_LANGUAGE) if label in reasons - existing]
+            extra = [label for label in DESC_MARKS if label in reasons - existing]
             if extra:
                 separator = "\n" if desc and not desc.endswith(("\r", "\n")) else ""
                 changes[index] = desc + separator + "\n".join(extra)

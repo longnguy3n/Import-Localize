@@ -49,7 +49,7 @@ class UnityDescDialog(QDialog):
         self.resize(880, 480)
         layout = QVBoxLayout(self)
         self.mode = QComboBox()
-        self.mode.addItem("Chỉ gỡ Wrong mapping và Wrong languague", True)
+        self.mode.addItem("Chỉ gỡ dấu mapping, ngôn ngữ và độ dài", True)
         self.mode.addItem("Xóa toàn bộ Desc, kể cả ghi chú", False)
         self.mode.setAccessibleName("Phạm vi gỡ Desc")
         layout.addWidget(self.mode)
