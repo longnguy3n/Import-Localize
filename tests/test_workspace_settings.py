@@ -171,6 +171,60 @@ def test_popup_marks_remain_scoped_to_sheet(app, tmp_path, monkeypatch):
         window.close()
 
 
+def test_pending_marks_available_before_scan_and_match_export_count(app, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    from import_localize.services.desc_annotations import WRONG_LANGUAGE, WRONG_MAPPING
+    from import_localize.ui.desc_marks_dialog import DescMarksDialog
+    from import_localize.ui.mapping_dialog import MappingDialog
+
+    repo = SettingsRepository(tmp_path / "settings.json")
+    repo.save(AppSettings(auto_check_updates=False))
+    monkeypatch.setattr(main_window, "SettingsRepository", lambda: repo)
+    window = main_window.MainWindow()
+    try:
+        marks = window.desc_annotations
+        marks.set_mark("vi", "absent_from_audit", WRONG_MAPPING)
+        marks.set_mark("vi", "absent_from_audit", WRONG_LANGUAGE)
+        marks.set_mark("pl", "another", WRONG_MAPPING)
+        window._refresh_desc_count()
+        assert "3 dấu Desc" in window.csv_tools_button.text()
+        window.check_mapping()
+        mapping = window.findChild(MappingDialog)
+        assert mapping.report is None and "(3)" in mapping.pending_marks_button.text()
+        mapping.pending_marks_button.click()
+        dialog = mapping.findChild(DescMarksDialog)
+        assert dialog.table.topLevelItemCount() == 3
+        dialog.search.setText(WRONG_LANGUAGE)
+        dialog.table.selectAll()
+        dialog.remove_button.click()
+        assert marks.has("vi", "absent_from_audit", WRONG_MAPPING)
+        assert not marks.has("vi", "absent_from_audit", WRONG_LANGUAGE)
+        assert "2 dấu Desc" in window.csv_tools_button.text() and "(2)" in mapping.pending_marks_button.text()
+        dialog.accept()
+        mapping.reject()
+
+        window.show_direct_transfer()
+        page = window.workspace.pages[-1]
+        page.direction_combo.setCurrentIndex(page.direction_combo.findData("upload"))
+        page.plan = object()
+        window.pending_marks_action.trigger()
+        dialog = app.activeModalWidget()
+        assert isinstance(dialog, DescMarksDialog)
+        dialog.search.setText("absent_from_audit")
+        monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.StandardButton.Yes)
+        dialog.remove_visible_button.click()
+        assert len(marks) == 1 and marks.has("pl", "another", WRONG_MAPPING)
+        assert page.plan is None
+        dialog.search.clear()
+        dialog.remove_visible_button.click()
+        assert not marks and window.csv_tools_button.text() == "Kiểm tra dữ liệu"
+        rows = [["Key", "Desc", "Vietnamese"], ["absent_from_audit", "", "Dịch"]]
+        assert marks.apply_rows(rows, ["vi"]) == rows
+        dialog.accept()
+    finally:
+        window.close()
+
+
 def test_shared_unity_mapping_reads_assets_and_keeps_active_workflow(app, tmp_path, monkeypatch):
     from pathlib import Path
     from import_localize.ui.mapping_dialog import MappingDialog

@@ -68,6 +68,7 @@ from import_localize.workers.update_worker import UpdateCheckWorker
 
 
 from .feature_workspace import FeatureWorkspace
+from .desc_marks_dialog import open_desc_marks
 from .transfer_folders_card import TransferFoldersCard
 from import_localize.services.transfer_files import scan_folder
 
@@ -285,6 +286,7 @@ class MainWindow(QMainWindow):
         self.csv_tools_button.setText("Kiểm tra dữ liệu")
         self.csv_tools_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(self.csv_tools_button)
+        self.pending_marks_action = menu.addAction("Dấu Desc chờ xuất…", self.show_pending_marks)
         self.audit_source_actions = {}
         self.mapping_action = menu.addAction("Kiểm tra mapping", self.check_mapping)
         submenu = menu.addMenu("Nhận diện ngôn ngữ")
@@ -393,6 +395,15 @@ class MainWindow(QMainWindow):
             marks = self._sheet_annotations[""]
         count = len(marks) if marks else 0
         self.csv_tools_button.setText(f"Kiểm tra dữ liệu · {count} dấu Desc" if count else "Kiểm tra dữ liệu")
+        self.pending_marks_action.setText(f"Dấu Desc chờ xuất ({count})…")
+
+    def show_pending_marks(self):
+        if self._csv_audit_available():
+            open_desc_marks(self.desc_annotations, self, self._on_pending_marks_changed)
+
+    def _on_pending_marks_changed(self):
+        self._refresh_desc_count()
+        self._invalidate_export_previews()
 
     def _invalidate_export_previews(self):
         for page in self.workspace.pages:

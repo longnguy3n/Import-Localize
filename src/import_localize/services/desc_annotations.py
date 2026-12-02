@@ -97,7 +97,12 @@ class DescAnnotations:
         return bool(self._marks or self._verified)
 
     def __len__(self):
-        return len(self._marks)
+        return sum(len(reasons) for reasons in self._marks.values())
+
+    def entries(self):
+        """One row per pending export mark, including both reasons on the same key."""
+        return sorted((key, locale, reason) for (locale, key), reasons in self._marks.items()
+                      for reason in reasons)
 
     def snapshot(self, *, include_verified=True):
         copy = DescAnnotations()

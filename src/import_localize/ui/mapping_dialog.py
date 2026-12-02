@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from .audit_results import AuditResults
+from .desc_marks_dialog import open_desc_marks
 from .line_diff import field_diff
 from .feature_workspace import start_feature_worker
 from import_localize.services.mapping_audit_service import mapping_asset_paths
@@ -306,6 +307,9 @@ class MappingDialog(QDialog):
         self.all_files_button.setToolTip("Bỏ bộ lọc file được chọn trong bảng tổng hợp phía trên.")
         self.close_button = QPushButton("Đóng")
         bottom.addWidget(self.all_files_button)
+        self.pending_marks_button = QPushButton()
+        self.pending_marks_button.clicked.connect(self.show_pending_marks)
+        bottom.addWidget(self.pending_marks_button)
         bottom.addStretch()
         bottom.addWidget(self.close_button)
         layout.addWidget(self.bottom_panel)
@@ -436,9 +440,11 @@ class MappingDialog(QDialog):
         self.issues_table.setEnabled(not busy)
         self.focus_stop_button.setVisible(busy and self.focus_mode)
         self.focus_stop_button.setEnabled(busy)
+        self.pending_marks_button.setEnabled(not busy)
         self.update_selection_ui()
 
     def update_selection_ui(self):
+        self.pending_marks_button.setText(f"Dấu Desc chờ xuất ({len(self.annotations)})…")
         hidden = len(self.selected_keys - set(self.visible_keys))
         self.selection_label.setText(f"Đã chọn {len(self.selected_keys)} key" + (f" · {hidden} đang ẩn bởi bộ lọc" if hidden else ""))
         self.mark_button.setText(f"Đánh dấu Desc ({len(self.selected_keys)})")
@@ -459,6 +465,15 @@ class MappingDialog(QDialog):
         if self.report is not None:
             self.status.setText("Đã cập nhật dấu Desc của bản xuất đang chọn.")
             self.focus_status.setText(self.status.text())
+        self.update_selection_ui()
+
+    def show_pending_marks(self):
+        def changed():
+            self.refresh_desc_marks()
+            if self.report is not None:
+                self.show_detail()
+            self.desc_marks_changed.emit()
+        open_desc_marks(self.annotations, self, changed)
 
     def mark_description(self, key):
         locales = sorted({issue.locale for issue in self.key_issues[key]
