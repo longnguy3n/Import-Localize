@@ -88,7 +88,7 @@ def test_structure_builder_does_not_add_existing_sheet_again():
     )
 
     assert requests == []
-    assert clear_ranges == ["'import_vi'"]
+    assert clear_ranges == ["'import_vi'!3:100", "'import_vi'!B:J"]
 
 
 def test_background_request_stops_while_socket_read_is_still_blocked(monkeypatch):

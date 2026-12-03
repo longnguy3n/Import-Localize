@@ -22,7 +22,7 @@ from .unity_audit import asset_audit_sources, review_sources
 from import_localize.services.desc_annotations import DescAnnotations
 from import_localize.services.unity_locale_service import (
     LocalePlan, apply_plan, match_locale_targets, prepare_export_pairs, prepare_import_pairs,
-    upload_destinations,
+    upload_destinations, StalePreviewError,
 )
 
 
@@ -173,6 +173,7 @@ class LocaleWorker(QThread):
         self.task = task
         self.result = None
         self.error = ""
+        self.stale = False
         self.reports_progress = reports_progress
 
     def run(self):
@@ -180,6 +181,7 @@ class LocaleWorker(QThread):
             self.result = self.task(self.progress_changed.emit) if self.reports_progress else self.task()
         except Exception as exc:
             self.error = str(exc)
+            self.stale = isinstance(exc, StalePreviewError)
 
 
 class UnityLocaleDialog(QDialog):
@@ -489,8 +491,10 @@ class UnityLocaleDialog(QDialog):
 
     def review_mapping(self):
         if not self.worker:
-            self.invalidate()
+            marks = self.desc_annotations.entries()
             review_sources("mapping", self, self.settings, None, self.desc_annotations)
+            if marks != self.desc_annotations.entries() and not self.importing():
+                self.invalidate()
 
     def review_language(self):
         self.start_audit("language")
@@ -498,7 +502,6 @@ class UnityLocaleDialog(QDialog):
     def start_audit(self, kind):
         if self.worker or not self.asset_paths:
             return
-        self.invalidate()
         paths = list(self.asset_paths)
         self.audit_kind = kind
         self._run(lambda: asset_audit_sources(paths), False)
@@ -597,18 +600,23 @@ class UnityLocaleDialog(QDialog):
 
     def set_folder_files(self, role, paths, folder, issues=()):
         previous_folder = self.folders[role]
+        current = {"upload": self.upload_paths, "export": self.csv_paths, "unity": self.asset_paths}[role]
+        if (previous_folder, current, self.folder_issues.get(role, ())) == (str(folder or ""), list(paths), tuple(issues)):
+            return
         self.folders[role] = str(folder) if folder else ""
         self.folder_issues[role] = tuple(issues)
         if role == "upload":
             self.set_upload_paths(list(paths))
             self.export_paths = list(paths)
             if folder or previous_folder:
-                self.output_edit.setText(self.folders[role])
+                with QSignalBlocker(self.output_edit):
+                    self.output_edit.setText(self.folders[role])
         elif role == "export":
             self.csv_paths = list(paths)
         else:
             self.asset_paths = list(paths)
-        self._refresh_lists()
+        if role in self._roles():
+            self._refresh_lists()
 
     def _roles(self):
         return ("export", "unity") if self.importing() else ("unity", "upload")
@@ -773,6 +781,8 @@ class UnityLocaleDialog(QDialog):
             self.set_assets(self._append_unique(self.asset_paths, paths))
 
     def set_assets(self, paths: list[Path]):
+        if self.asset_paths == list(paths):
+            return
         self.asset_paths = list(paths)
         self.settings.unity_asset_files = [str(p) for p in self.asset_paths]
         if paths:
@@ -915,21 +925,24 @@ class UnityLocaleDialog(QDialog):
         self.progress.setRange(0, 1)
         audit_kind, self.audit_kind = self.audit_kind, None
         if worker.error:
-            self.changes.hide()
+            if worker.stale or self.plan is None:
+                self.invalidate()
             self.progress.setValue(0)
-            self.plan = None
             self.details.appendPlainText("LỖI: " + worker.error)
             self.log_emitted.emit("FAIL", worker.error)
             self.preview_status.setText("Không thể hoàn tất. " + worker.error.splitlines()[0])
             self.details_button.show()
             self.details_button.setChecked(True)
-            self.apply_button.setEnabled(False)
+            self.apply_button.setEnabled(self.plan is not None)
             if self.folder_only:
                 self.safety_label.hide()
         elif audit_kind:
             self.progress.hide()
+            marks = self.desc_annotations.entries()
             review_sources(audit_kind, self, self.settings, worker.result, self.desc_annotations)
-            self.invalidate()
+            if not self.importing() and marks != self.desc_annotations.entries():
+                self.invalidate()
+            self.apply_button.setEnabled(self.plan is not None)
         elif self._generating:
             self.export_paths = worker.result
             self._refresh_lists()
@@ -952,64 +965,7 @@ class UnityLocaleDialog(QDialog):
                 self.table.item(row, 9).setText("Đã ghi")
             self.details.appendPlainText(f"Hoàn tất. Bản sao lưu: {self.backup_path}\n{next_step}")
         else:
-            self.plan = worker.result
-            self.safety_label.show()
-            self.table.hide()
-            self.changes.show_changes([(c.source_path.name, c.path.name, c.stats, c.summary) for c in self.plan.changes])
-            self.details_button.show()
-            self.table.setRowCount(len(self.plan.changes))
-            stats = [change.stats for change in self.plan.changes]
-            source_total = sum(stat.source_count for stat in stats)
-            before_total = "chưa xác định" if any(stat.before_count is None for stat in stats) else str(sum(stat.before_count for stat in stats))
-            after_total = sum(stat.after_count for stat in stats)
-            self.source_metric.setText(f"NGUỒN · <b>{source_total}</b> {stats[0].source_unit}")
-            self.before_metric.setText(f"ĐÍCH TRƯỚC · <b>{before_total}</b> {stats[0].target_unit}")
-            self.after_metric.setText(f"ĐÍCH SAU · <b>{after_total}</b> {stats[0].target_unit}")
-            self.table.horizontalHeaderItem(2).setToolTip(f"Số {stats[0].source_unit} từ file nguồn, trước khi gộp key trùng.")
-            for column in (3, 4):
-                self.table.horizontalHeaderItem(column).setToolTip(f"Số {stats[0].target_unit} trong file đích trước / sau khi ghi.")
-            duplicates = sum(stat.duplicate_before for stat in stats)
-            self.stats_note.setText("Thêm / Xóa / Sửa / Giữ tính theo key; Sửa = khác nội dung, loại hoặc mô tả."
-                                    + (f" Đích hiện có {duplicates} bản ghi trùng key" + (", sẽ được gộp khi nhập." if self.importing() else ".") if duplicates else "")
-                                    + " Dấu — = chưa so sánh được dữ liệu cũ.")
-            details = ["Kiểm tra thành công. Dữ liệu sẽ chuyển theo các cặp đã hiển thị; file cũ được sao lưu trước khi ghi."]
-            for row, change in enumerate(self.plan.changes):
-                stat = change.stats
-                source = change.source_path
-                values = (f"{row + 1:02d}. {source.name}", change.path.name, stat.source_count,
-                          stat.before_count, stat.after_count, stat.added, stat.removed, stat.updated, stat.unchanged,
-                          "Ghi đè" if change.before is not None else "Tạo mới")
-                colors = {0: ("#e7f1ff", "#174b8a"), 1: ("#eeeaff", "#5531a0"),
-                          2: ("#e7f1ff", "#174b8a"), 3: ("#f0f2f5", "#39475a"),
-                          4: ("#eeeaff", "#5531a0"), 5: ("#dcf5e7", "#14633c"),
-                          6: ("#ffe5e5", "#a1232b"), 7: ("#fff0ce", "#865500"),
-                          8: ("#f0f2f5", "#39475a")}
-                for col, value in enumerate(values):
-                    item = QTableWidgetItem("—" if value is None else str(value))
-                    item.setToolTip(str(source) if col == 0 else str(change.path) if col == 1 else change.summary)
-                    if col in colors:
-                        background, foreground = colors[col]
-                        item.setBackground(QColor(background))
-                        item.setForeground(QColor(foreground))
-                    if 2 <= col <= 8:
-                        item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                        font = item.font()
-                        font.setBold(True)
-                        item.setFont(font)
-                    self.table.setItem(row, col, item)
-                details.append(f"Hàng {row + 1}: {source}\n→ {change.path}\n{change.summary}")
-                for warning in change.warnings:
-                    self.log_emitted.emit("WARNING", f"{change.path.name} · {warning}")
-                details.extend("  • " + warning for warning in change.warnings)
-            self.table.setMinimumHeight(min(280, self.table.horizontalHeader().height() + self.table.verticalHeader().length() + 6))
-            self.details.setPlainText("\n\n".join(details))
-            warnings = sum(len(change.warnings) for change in self.plan.changes)
-            self.preview_status.setText(f"{len(self.plan.changes)} cặp sẵn sàng · chưa ghi dữ liệu"
-                                        + (f" · {warnings} cảnh báo cần xem" if warnings else ""))
-            self.log_emitted.emit("SUCCESS", self.preview_status.text())
-            self.details_button.setChecked(bool(warnings))
-            self.apply_button.setEnabled(True)
-            self.progress.setValue(1)
+            self.show_plan(worker.result)
         self.progress.hide()
         if self.folder_only:
             self.duplicates_button.setEnabled(bool(self.asset_paths))
@@ -1017,6 +973,67 @@ class UnityLocaleDialog(QDialog):
         if self._applying and self.loading_dialog:
             self.loading_dialog.finish(worker.error, worker.result if not worker.error else None)
         worker.deleteLater()
+
+    def show_plan(self, plan):
+        self.plan = plan
+        self.safety_label.show()
+        self.table.hide()
+        self.changes.show_changes([(c.source_path.name, c.path.name, c.stats, c.summary) for c in self.plan.changes])
+        self.details_button.show()
+        self.table.setRowCount(len(self.plan.changes))
+        stats = [change.stats for change in self.plan.changes]
+        source_total = sum(stat.source_count for stat in stats)
+        before_total = "chưa xác định" if any(stat.before_count is None for stat in stats) else str(sum(stat.before_count for stat in stats))
+        after_total = sum(stat.after_count for stat in stats)
+        self.source_metric.setText(f"NGUỒN · <b>{source_total}</b> {stats[0].source_unit}")
+        self.before_metric.setText(f"ĐÍCH TRƯỚC · <b>{before_total}</b> {stats[0].target_unit}")
+        self.after_metric.setText(f"ĐÍCH SAU · <b>{after_total}</b> {stats[0].target_unit}")
+        self.table.horizontalHeaderItem(2).setToolTip(f"Số {stats[0].source_unit} từ file nguồn, trước khi gộp key trùng.")
+        for column in (3, 4):
+            self.table.horizontalHeaderItem(column).setToolTip(f"Số {stats[0].target_unit} trong file đích trước / sau khi ghi.")
+        duplicates = sum(stat.duplicate_before for stat in stats)
+        self.stats_note.setText("Thêm / Xóa / Sửa / Giữ tính theo key; Sửa = khác nội dung, loại hoặc mô tả."
+                                + (f" Đích hiện có {duplicates} bản ghi trùng key" + (", sẽ được gộp khi nhập." if self.importing() else ".") if duplicates else "")
+                                + " Dấu — = chưa so sánh được dữ liệu cũ.")
+        details = ["Kiểm tra thành công. Dữ liệu sẽ chuyển theo các cặp đã hiển thị; file cũ được sao lưu trước khi ghi."]
+        for row, change in enumerate(self.plan.changes):
+            stat = change.stats
+            source = change.source_path
+            values = (f"{row + 1:02d}. {source.name}", change.path.name, stat.source_count,
+                      stat.before_count, stat.after_count, stat.added, stat.removed, stat.updated, stat.unchanged,
+                      "Ghi đè" if change.before is not None else "Tạo mới")
+            colors = {0: ("#e7f1ff", "#174b8a"), 1: ("#eeeaff", "#5531a0"),
+                      2: ("#e7f1ff", "#174b8a"), 3: ("#f0f2f5", "#39475a"),
+                      4: ("#eeeaff", "#5531a0"), 5: ("#dcf5e7", "#14633c"),
+                      6: ("#ffe5e5", "#a1232b"), 7: ("#fff0ce", "#865500"),
+                      8: ("#f0f2f5", "#39475a")}
+            for col, value in enumerate(values):
+                item = QTableWidgetItem("—" if value is None else str(value))
+                item.setToolTip(str(source) if col == 0 else str(change.path) if col == 1 else change.summary)
+                if col in colors:
+                    background, foreground = colors[col]
+                    item.setBackground(QColor(background))
+                    item.setForeground(QColor(foreground))
+                if 2 <= col <= 8:
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                self.table.setItem(row, col, item)
+            details.append(f"Hàng {row + 1}: {source}\n→ {change.path}\n{change.summary}")
+            for warning in change.warnings:
+                self.log_emitted.emit("WARNING", f"{change.path.name} · {warning}")
+            details.extend("  • " + warning for warning in change.warnings)
+        self.table.setMinimumHeight(min(280, self.table.horizontalHeader().height() + self.table.verticalHeader().length() + 6))
+        self.details.setPlainText("\n\n".join(details))
+        warnings = sum(len(change.warnings) for change in self.plan.changes)
+        self.preview_status.setText(f"{len(self.plan.changes)} cặp sẵn sàng · chưa ghi dữ liệu"
+                                    + (f" · {warnings} cảnh báo cần xem" if warnings else ""))
+        self.log_emitted.emit("SUCCESS", self.preview_status.text())
+        self.details_button.setChecked(bool(warnings))
+        self.apply_button.setEnabled(True)
+        self.progress.setValue(1)
+        self._update_action_emphasis()
 
     def open_backup(self):
         if self.backup_path:

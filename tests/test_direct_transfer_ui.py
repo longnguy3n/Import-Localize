@@ -127,6 +127,46 @@ def test_offline_asset_audit_marks_follow_csv_export(app, tmp_path, monkeypatch)
     finally:
         dialog.close()
 
+
+def test_preview_survives_retry_and_workflow_navigation(app, tmp_path, monkeypatch):
+    from import_localize.config.settings import SettingsRepository
+    from import_localize.ui import main_window
+    from import_localize.services.unity_locale_service import StalePreviewError
+
+    repo = SettingsRepository(tmp_path / "settings.json")
+    asset = tmp_path / "locale_en.asset"
+    asset.write_text(ASSET)
+    repo.save(AppSettings(auto_check_updates=False, unity_folder=str(tmp_path), sheet_url="https://docs.google.com/spreadsheets/d/example"))
+    monkeypatch.setattr(main_window, "SettingsRepository", lambda: repo)
+    monkeypatch.setattr(main_window, "preview_sheet_title", lambda *args: "Sheet")
+    pair = TransferPair(asset, "upload_en", 2, "Ghi đè", 7, ChangeStats(2, 1, 2, 1, 0, 0, 1, "term", "dòng Sheet"))
+    plan = TransferPlan("upload", "url", "Sheet", [pair])
+    applied = []
+    def submit(snapshot, *args, **kw):
+        assert snapshot is plan
+        applied.append(snapshot)
+        if len(applied) == 1:
+            raise TimeoutError("Mạng chậm")
+        raise StalePreviewError("Nguồn đã đổi")
+    monkeypatch.setattr(direct_sheet_dialog, "apply_transfer", submit)
+    window = main_window.MainWindow()
+    try:
+        window.show_direct_transfer()
+        page = window.workspace.pages[0]
+        page.show_plan(plan)
+        page.apply_button.click()
+        drain(app, page)
+        assert page.plan is plan and page.apply_button.isEnabled()
+        window.show_files()
+        window.show_direct_transfer()
+        restored = window.workspace.pages[0]
+        assert restored.plan is plan and restored.apply_button.isEnabled()
+        restored.apply_button.click()
+        drain(app, restored)
+        assert len(applied) == 2 and restored.plan is None and not restored.apply_button.isEnabled()
+    finally:
+        window.close()
+
 def test_embedded_sheet_write_logs_while_collapsed_and_expands_on_failure(app, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QLabel
     from import_localize.config.settings import SettingsRepository

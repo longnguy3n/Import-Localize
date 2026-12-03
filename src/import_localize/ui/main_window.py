@@ -86,6 +86,7 @@ class MainWindow(QMainWindow):
         self._active_operation = ""
         self.update_check_worker: UpdateCheckWorker | None = None
         self._sheet_annotations: dict[str, DescAnnotations] = {}
+        self._preview_cache = {}
         self.file_infos: dict[str, CsvFileInfo] = {}
         self._close_when_finished = False
         self._card_sizes_restored = False
@@ -407,6 +408,9 @@ class MainWindow(QMainWindow):
         self._invalidate_export_previews()
 
     def _invalidate_export_previews(self):
+        for key in list(self._preview_cache):
+            if key[1]:
+                del self._preview_cache[key]
         for page in self.workspace.pages:
             if getattr(page, "plan", None) is not None and (
                 getattr(page, "direction", None) == "upload" or
@@ -741,13 +745,40 @@ class MainWindow(QMainWindow):
                     direction == "upload" and previous_input_option != self.settings.value_input_option
                 ):
                     page.invalidate()
+        if dialog.google_session_changed:
+            self._preview_cache.clear()
         dialog.deleteLater()
         self._schedule_title()
 
     def show_files(self):
+        if self.workspace.pages:
+            page = self.workspace.pages[0]
+            if page.worker is None and getattr(page, "plan", None) is not None:
+                key, inputs = self._preview_identity(page)
+                self._preview_cache[key] = (inputs, page.plan)
         left = self.workspace.leave_features()
         self._sync_feature_controls()
         return left
+
+    def _preview_identity(self, page):
+        if isinstance(page, UnityLocaleDialog):
+            exporting = not page.importing()
+            inputs = (tuple(page.asset_paths), tuple(page.export_paths if exporting else page.csv_paths),
+                      tuple(page.folders[role] for role in page._roles()), page.delimiter_combo.currentData(),
+                      page.desc_annotations if exporting else None, page.pair_error)
+        else:
+            exporting = page.direction == "upload"
+            inputs = (page.url, page.annotations, page.asset_folder, tuple(page.paths), page.folder_issues,
+                      self.settings.value_input_option if exporting else None, self.settings.mapping_path if exporting else None)
+        return (type(page), exporting), inputs
+
+    def _restore_preview(self, page):
+        key, inputs = self._preview_identity(page)
+        cached = self._preview_cache.pop(key, None)
+        if cached and cached[0] == inputs:
+            if not isinstance(page, UnityLocaleDialog):
+                cached[1].reusing = True
+            page.show_plan(cached[1])
 
     def _sync_action_title(self):
         self._layout_timer.start()
@@ -800,6 +831,7 @@ class MainWindow(QMainWindow):
         dialog.sheet.hide()
         dialog.close_button.hide()
         self.workspace.add_feature(dialog)
+        self._restore_preview(dialog)
 
     def show_unity_locale(self) -> None:
         if self.workspace.pages and isinstance(self.workspace.pages[0], UnityLocaleDialog):
@@ -817,6 +849,7 @@ class MainWindow(QMainWindow):
         dialog.direct_button.hide()
         dialog.close_button.hide()
         self.workspace.add_feature(dialog)
+        self._restore_preview(dialog)
 
     def _auto_check_updates(self) -> None:
         if not self.settings.auto_check_updates:
@@ -1221,8 +1254,10 @@ class MainWindow(QMainWindow):
         if self.worker and self.worker.isRunning():
             self.worker.request_stop()
             self.stop_button.setEnabled(False)
-            self.progress_label.setText("Đang dừng... (tối đa vài giây nếu Google đang trả dữ liệu)")
-            self.append_log("INFO", "Đã yêu cầu dừng ngay. Nếu đang có request Google trên mạng, app sẽ cắt ở timeout ngắn gần nhất.")
+            message = ("Đang dừng. Nếu đã gửi gói ghi, app sẽ chờ gói hiện tại kết thúc."
+                       if self._active_operation == "import" else "Đang dừng tải dữ liệu…")
+            self.progress_label.setText(message)
+            self.append_log("INFO", message)
 
     def set_running(self, running: bool) -> None:
         if running:

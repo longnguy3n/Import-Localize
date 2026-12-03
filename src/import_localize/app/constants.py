@@ -3,7 +3,7 @@ from __future__ import annotations
 APP_NAME = "Import Localize"
 APP_ID = "import-localize"
 ORGANIZATION_NAME = "Import Localize"
-APP_VERSION = "1.32.0"
+APP_VERSION = "1.33.0"
 
 DEFAULT_WINDOW_WIDTH = 760
 DEFAULT_WINDOW_HEIGHT = 950
@@ -15,7 +15,10 @@ MAX_CSV_FILES = 200
 UPLOAD_BATCH_SIZE = 5000
 UPLOAD_MAX_ROWS_PER_RANGE = 2500
 UPLOAD_MAX_CELLS_PER_RANGE = 60000
-UPLOAD_MAX_REQUEST_BYTES = 3_000_000
+UPLOAD_MAX_REQUEST_BYTES = 1_500_000
+# Sheets may process a request for 180 seconds. Keep writes in flight until
+# the server responds, even if Stop was requested in the meantime.
+GOOGLE_WRITE_TIMEOUT = (10, 195)
 # Các request Google được giữ nhỏ để nút Dừng không phải chờ socket quá lâu.
 # Khi worker truyền cancel_callback, read-timeout thực tế bị giới hạn bởi
 # GOOGLE_CANCELLABLE_READ_TIMEOUT_SECONDS.

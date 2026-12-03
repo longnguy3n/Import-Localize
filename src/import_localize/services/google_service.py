@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import codecs
 import csv
+import hashlib
 import io
 import json
 import os
@@ -25,6 +26,7 @@ from wsgiref.simple_server import WSGIRequestHandler, make_server
 from wsgiref.util import request_uri
 
 import gspread
+from gspread.utils import rowcol_to_a1
 from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import AuthorizedSession, Request
 from google.oauth2.credentials import Credentials
@@ -46,12 +48,11 @@ from import_localize.app.constants import (
     GOOGLE_REQUEST_RETRY_BASE_DELAY_SECONDS,
     GOOGLE_STRUCTURE_BATCH_SIZE,
     GOOGLE_CLEAR_BATCH_SIZE,
+    GOOGLE_WRITE_TIMEOUT,
     GOOGLE_CONNECTION_CACHE_TTL_SECONDS,
     GOOGLE_WORKSHEET_CACHE_TTL_SECONDS,
     MAX_PARALLEL_EXPORT_DOWNLOADS,
-    UPLOAD_MAX_CELLS_PER_RANGE,
     UPLOAD_MAX_REQUEST_BYTES,
-    UPLOAD_MAX_ROWS_PER_RANGE,
 )
 from import_localize.app.paths import (
     OAUTH_CLIENT_FILE,
@@ -63,6 +64,8 @@ from import_localize.app.paths import (
 from import_localize.models.import_job import CsvBundle, ImportJob
 from import_localize.services.csv_service import CsvImportError, inspect_csv
 from import_localize.services.sheet_link import sheet_id_from_link
+from import_localize.services.sheet_write_batch import WriteReceipt, raw_values_match, value_blocks, write_batches
+from import_localize.services.unity_locale_service import StalePreviewError
 from import_localize.services.transfer_files import (
     TransferFileError, parse_csv_filename, parse_tab_code, scan_folder, validate_csv_header,
 )
@@ -784,6 +787,7 @@ def validate_upload_headers(connection, targets, *, cancel_callback=None):
             connection.authorized_session, "GET",
             f"https://sheets.googleapis.com/v4/spreadsheets/{connection.spreadsheet_id}/values:batchGet",
             action="Kiểm tra cột ngôn ngữ của các tab nhận", cancel_callback=cancel_callback,
+            background_credentials=connection.credentials,
             params={"ranges": [f"{_quote_sheet_title(name)}!1:1" for name in names]},
         )
         _raise_for_response(response, "Đọc tiêu đề các tab nhận")
@@ -1264,6 +1268,8 @@ def _request_with_retry(
     timeout: int | float | tuple[float, float] = GOOGLE_REQUEST_TIMEOUT_SECONDS,
     max_attempts: int = GOOGLE_REQUEST_RETRY_ATTEMPTS,
     background_credentials: Credentials | None = None,
+    finish_in_flight: bool = False,
+    confirm_applied: Callable[[], bool | None] | None = None,
     **kwargs,
 ):
     """Run a Google request with cancellable retry/backoff.
@@ -1271,6 +1277,8 @@ def _request_with_retry(
     Background credentials opt into an isolated session and polling, so Stop
     stays responsive without shortening the socket timeout. Non-idempotent
     writes must pass max_attempts=1 to avoid retrying an uncertain result.
+    For idempotent writes, finish_in_flight waits for the socket before Stop.
+    A confirmed ambiguous write returns None in place of a missing response.
     """
     last_error: Exception | None = None
     for attempt in range(1, max(1, int(max_attempts)) + 1):
@@ -1285,12 +1293,15 @@ def _request_with_retry(
                 response = session.request(
                     method=method,
                     url=url,
-                    timeout=_effective_request_timeout(timeout, cancel_callback),
+                    timeout=timeout if finish_in_flight else _effective_request_timeout(timeout, cancel_callback),
                     **kwargs,
                 )
         except (ReadTimeout, RequestsTimeout, RequestsConnectionError) as exc:
             _check_cancel(cancel_callback)
             last_error = exc
+            if confirm_applied and confirm_applied():
+                _log(log_callback, f"{action}: đã xác minh Google ghi đủ dữ liệu sau khi mất phản hồi.")
+                return None
             if attempt >= max_attempts:
                 break
             delay = _retry_delay_seconds(attempt)
@@ -1303,6 +1314,9 @@ def _request_with_retry(
             continue
 
         _check_cancel(cancel_callback)
+        if response.status_code in {408, 500, 502, 503, 504} and confirm_applied and confirm_applied():
+            _log(log_callback, f"{action}: dữ liệu đã khớp sau HTTP {response.status_code}.")
+            return None
         if _is_transient_http_status(response.status_code) and attempt < max_attempts:
             delay = _retry_delay_seconds(attempt, response)
             _log(
@@ -1341,6 +1355,7 @@ def _fetch_sheet_properties_fast(
         "GET",
         spreadsheet_base,
         action="Đọc cấu trúc tab",
+        background_credentials=connection.credentials,
         log_callback=log_callback,
         cancel_callback=cancel_callback,
         params={
@@ -1393,10 +1408,20 @@ def _build_structure_requests(
             )
             continue
 
-        clear_ranges.append(_quote_sheet_title(job.sheet_name))
         grid = existing.get("gridProperties", {}) or {}
         current_rows = int(grid.get("rowCount") or 0)
         current_cols = int(grid.get("columnCount") or 0)
+        quoted = _quote_sheet_title(job.sheet_name)
+        width = max((len(row) for row in values), default=0)
+        if not width:
+            clear_ranges.append(quoted)
+        else:
+            if current_rows > len(values):
+                clear_ranges.append(f"{quoted}!{len(values) + 1}:{current_rows}")
+            if current_cols > width:
+                first = rowcol_to_a1(1, width + 1)[:-1]
+                last = rowcol_to_a1(1, current_cols)[:-1]
+                clear_ranges.append(f"{quoted}!{first}:{last}")
         current_frozen = int(grid.get("frozenRowCount") or 0)
         row_count = max(current_rows, required_rows)
         column_count = max(current_cols, required_cols)
@@ -1434,6 +1459,7 @@ def _apply_structure_requests_resilient(
     progress_callback: ProgressCallback = None,
     log_callback: LogCallback = None,
     cancel_callback: CancelCallback = None,
+    receipt: WriteReceipt | None = None,
 ) -> list[str]:
     """Apply add/resize/freeze requests in small batches with timeout recovery.
 
@@ -1455,6 +1481,8 @@ def _apply_structure_requests_resilient(
             log_callback=log_callback,
             cancel_callback=cancel_callback,
         )
+        if receipt:
+            _validate_receipt_tabs(properties, receipt)
         structural_requests, clear_ranges = _build_structure_requests(
             prepared,
             properties,
@@ -1463,6 +1491,20 @@ def _apply_structure_requests_resilient(
             _invalidate_worksheet_cache(connection)
             return clear_ranges
 
+        if receipt is not None:
+            occupied = {p["sheetId"] for p in properties.values()}
+            occupied.update(receipt.created_ids.values())
+            for request in structural_requests:
+                if "addSheet" in request:
+                    props = request["addSheet"]["properties"]
+                    title = props["title"]
+                    if title not in receipt.created_ids:
+                        sheet_id = random.randrange(1, 2**31)
+                        while sheet_id in occupied:
+                            sheet_id = random.randrange(1, 2**31)
+                        receipt.created_ids[title] = sheet_id
+                        occupied.add(sheet_id)
+                    props["sheetId"] = receipt.created_ids[title]
         chunks = _chunked(structural_requests, GOOGLE_STRUCTURE_BATCH_SIZE)
         restart_after_ambiguous_failure = False
         for chunk_index, chunk in enumerate(chunks, start=1):
@@ -1471,7 +1513,7 @@ def _apply_structure_requests_resilient(
                 response = connection.authorized_session.post(
                     f"{spreadsheet_base}:batchUpdate",
                     json={"requests": chunk},
-                    timeout=GOOGLE_REQUEST_TIMEOUT_SECONDS,
+                    timeout=GOOGLE_WRITE_TIMEOUT,
                 )
             except (ReadTimeout, RequestsTimeout, RequestsConnectionError) as exc:
                 if recovery_pass >= max_passes:
@@ -1518,59 +1560,42 @@ def _apply_structure_requests_resilient(
             log_callback=log_callback,
             cancel_callback=cancel_callback,
         )
-        _remaining, clear_ranges = _build_structure_requests(prepared, final_properties)
+        if receipt:
+            _validate_receipt_tabs(final_properties, receipt)
+        remaining, clear_ranges = _build_structure_requests(prepared, final_properties)
+        if remaining:
+            continue
         _invalidate_worksheet_cache(connection)
         return clear_ranges
 
     raise GoogleServiceError("Không thể hoàn tất bước chuẩn bị tab sau nhiều lần khôi phục.")
 
 
-def _split_value_ranges(
-    sheet_name: str,
-    values: list[list[object]],
-) -> list[dict[str, object]]:
-    """Split one worksheet payload into API-friendly row/cell chunks."""
-    if not values:
-        return []
-    width = max((len(row) for row in values), default=1)
-    rows_by_cells = max(1, UPLOAD_MAX_CELLS_PER_RANGE // max(1, width))
-    chunk_rows = max(1, min(UPLOAD_MAX_ROWS_PER_RANGE, rows_by_cells))
-    quoted = _quote_sheet_title(sheet_name)
-    entries: list[dict[str, object]] = []
-    for begin in range(0, len(values), chunk_rows):
-        chunk = values[begin : begin + chunk_rows]
-        entries.append(
-            {
-                "range": f"{quoted}!A{begin + 1}",
-                "majorDimension": "ROWS",
-                "values": chunk,
-            }
-        )
-    return entries
+def _validate_receipt_tabs(properties, receipt):
+    for title, original in receipt.expected_ids.items():
+        current = properties.get(title.casefold())
+        expected = original if original is not None else receipt.created_ids.get(title)
+        if current is None and original is None and not receipt.attempted:
+            continue
+        if current is None or (current["sheetId"], current["title"]) != (expected, title):
+            raise StalePreviewError(f"Tab {title} đã thay đổi. Hãy xem trước lại.")
 
 
-def _group_entries_by_payload_size(
-    entries: list[dict[str, object]],
-) -> list[list[dict[str, object]]]:
-    """Group value ranges so each HTTP request stays comfortably below 10 MB."""
-    groups: list[list[dict[str, object]]] = []
-    current: list[dict[str, object]] = []
-    current_bytes = 0
-    for entry in entries:
-        entry_bytes = len(
-            json.dumps(entry, ensure_ascii=False, separators=(",", ":")).encode(
-                "utf-8"
-            )
+def _confirm_raw_write(connection, base, blocks, log_callback, cancel_callback):
+    """Read only the uncertain RAW rectangles. USER_ENTERED can coerce values."""
+    try:
+        response = _request_with_retry(
+            connection.authorized_session, "POST", base + ":getByDataFilter",
+            action="Đối chiếu gói ghi chưa nhận được phản hồi", max_attempts=1,
+            background_credentials=connection.credentials, cancel_callback=cancel_callback,
+            params={"fields": "sheets(properties(title),data(startRow,startColumn,rowData(values(userEnteredValue))))"},
+            json={"dataFilters": [{"a1Range": block.address} for block in blocks], "includeGridData": True},
         )
-        if current and current_bytes + entry_bytes > UPLOAD_MAX_REQUEST_BYTES:
-            groups.append(current)
-            current = []
-            current_bytes = 0
-        current.append(entry)
-        current_bytes += entry_bytes
-    if current:
-        groups.append(current)
-    return groups
+        _raise_for_response(response, "Đọc lại vùng vừa ghi")
+        return raw_values_match(blocks, response.json()["sheets"])
+    except (GoogleServiceError, ValueError, KeyError) as exc:
+        _log(log_callback, f"Chưa xác minh được gói ghi: {exc}")
+        return None
 
 
 def upload_bundles_fast(
@@ -1580,6 +1605,7 @@ def upload_bundles_fast(
     progress_callback: ProgressCallback = None,
     log_callback: LogCallback = None,
     cancel_callback: CancelCallback = None,
+    receipt: WriteReceipt | None = None,
 ) -> int:
     """Replace one or many tabs with timeout recovery and bounded batches.
 
@@ -1627,91 +1653,61 @@ def upload_bundles_fast(
             f"{connection.spreadsheet_id}"
         )
 
-        # Structural work is the only non-idempotent phase because addSheet may
-        # already have succeeded when a response times out. The resilient helper
-        # always re-reads metadata before retrying so duplicate tabs are avoided.
+        # Validate and size the exact bodies before modifying the spreadsheet.
+        by_option = {}
+        for _bundle, job, values in prepared:
+            option = "USER_ENTERED" if job.value_input_option == "USER_ENTERED" else "RAW"
+            by_option.setdefault(option, []).extend(value_blocks(job.sheet_name, values))
+        batches = [(option, blocks, body) for option, entries in by_option.items()
+                   for blocks, body in write_batches(option, entries, UPLOAD_MAX_REQUEST_BYTES)]
+
         _progress(progress_callback, 8, "Đang tạo và chuẩn bị các tab đích")
         clear_ranges = _apply_structure_requests_resilient(
-            connection,
-            prepared,
-            progress_callback=progress_callback,
-            log_callback=log_callback,
-            cancel_callback=cancel_callback,
+            connection, prepared, progress_callback=progress_callback,
+            log_callback=log_callback, cancel_callback=cancel_callback, receipt=receipt,
         )
-
-        if clear_ranges:
-            _progress(progress_callback, 20, "Đang xóa dữ liệu cũ của các tab")
-            clear_groups = _chunked(clear_ranges, GOOGLE_CLEAR_BATCH_SIZE)
-            for group_index, ranges in enumerate(clear_groups, start=1):
-                _check_cancel(cancel_callback)
-                response = _request_with_retry(
-                    connection.authorized_session,
-                    "POST",
-                    f"{spreadsheet_base}/values:batchClear",
-                    action="Xóa dữ liệu cũ",
-                    log_callback=log_callback,
-                    cancel_callback=cancel_callback,
-                    json={"ranges": ranges},
-                )
-                _raise_for_response(response, "Xóa dữ liệu cũ")
-                _progress(
-                    progress_callback,
-                    20 + round(group_index / max(1, len(clear_groups)) * 5),
-                    f"Đang xóa dữ liệu cũ {group_index}/{len(clear_groups)}",
-                )
-
-        # Google requires one valueInputOption per batch request. Group by mode.
-        entries_by_option: dict[str, list[dict[str, object]]] = {}
-        rows_by_entry_id: dict[int, int] = {}
-        for bundle, job, values in prepared:
-            option = (
-                "USER_ENTERED"
-                if job.value_input_option == "USER_ENTERED"
-                else "RAW"
-            )
-            entries = _split_value_ranges(job.sheet_name, values)
-            entries_by_option.setdefault(option, []).extend(entries)
-            for entry in entries:
-                rows_by_entry_id[id(entry)] = len(entry.get("values", []))
-
-        all_groups: list[tuple[str, list[dict[str, object]]]] = []
-        for option, entries in entries_by_option.items():
-            for group in _group_entries_by_payload_size(entries):
-                all_groups.append((option, group))
-
-        total_value_rows = sum(
-            rows_by_entry_id.get(id(entry), 0)
-            for _option, group in all_groups
-            for entry in group
-        )
-        written_value_rows = 0
-        for request_index, (option, group) in enumerate(all_groups, start=1):
-            _check_cancel(cancel_callback)
+        for index, (option, blocks, body) in enumerate(batches, 1):
+            action = f"Ghi dữ liệu gói {index}/{len(batches)}"
+            names = ", ".join(dict.fromkeys(block.title for block in blocks))
+            message = f"{action} · {names} · {len(body):,} byte"
+            _progress(progress_callback, 20 + (index - 1) * 75 // len(batches), message)
+            _log(log_callback, message)
+            def verify():
+                return _confirm_raw_write(connection, spreadsheet_base, blocks, log_callback, cancel_callback)
+            if receipt is not None:
+                digest = hashlib.sha256(body).digest()
+                if option == "RAW" and digest in receipt.attempted:
+                    matches = verify()
+                    if matches:
+                        receipt.confirmed.add(digest)
+                        _log(log_callback, f"{action}: đã ghi đúng ở lần trước, bỏ qua.")
+                        continue
+                    if digest in receipt.confirmed:
+                        if matches is None:
+                            raise GoogleServiceError(f"{action}: chưa thể xác minh gói đã ghi. Hãy thử ghi lại.")
+                        raise StalePreviewError(f"{action}: vùng đã ghi ở lần trước đã thay đổi. Hãy xem trước lại.")
+                receipt.attempted.add(digest)
             response = _request_with_retry(
-                connection.authorized_session,
-                "POST",
-                f"{spreadsheet_base}/values:batchUpdate",
-                action=f"Ghi dữ liệu gói {request_index}/{len(all_groups)}",
-                log_callback=log_callback,
-                cancel_callback=cancel_callback,
-                json={
-                    "valueInputOption": option,
-                    "includeValuesInResponse": False,
-                    "data": group,
-                },
+                connection.authorized_session, "POST", spreadsheet_base + "/values:batchUpdate",
+                action=action, log_callback=log_callback, cancel_callback=cancel_callback,
+                timeout=GOOGLE_WRITE_TIMEOUT, finish_in_flight=True,
+                confirm_applied=verify if option == "RAW" else None,
+                headers={"Content-Type": "application/json; charset=utf-8"}, data=body,
             )
-            _raise_for_response(response, "Ghi dữ liệu")
-            written_value_rows += sum(
-                rows_by_entry_id.get(id(entry), 0) for entry in group
+            if response is not None:
+                _raise_for_response(response, action)
+            if receipt is not None and option == "RAW":
+                receipt.confirmed.add(digest)
+
+        # Only erase surplus values once every replacement block has succeeded.
+        for ranges in _chunked(clear_ranges, GOOGLE_CLEAR_BATCH_SIZE):
+            _progress(progress_callback, 96, "Đang dọn các dòng và cột dư")
+            response = _request_with_retry(
+                connection.authorized_session, "POST", spreadsheet_base + "/values:batchClear",
+                action="Dọn dòng và cột dư", log_callback=log_callback, cancel_callback=cancel_callback,
+                timeout=GOOGLE_WRITE_TIMEOUT, finish_in_flight=True, json={"ranges": ranges},
             )
-            percent = 25 + round(
-                written_value_rows / max(1, total_value_rows) * 75
-            )
-            _progress(
-                progress_callback,
-                min(100, percent),
-                f"Đang ghi nhanh {request_index}/{len(all_groups)} gói dữ liệu",
-            )
+            _raise_for_response(response, "Dọn dòng và cột dư")
 
         _invalidate_worksheet_cache(connection)
         for bundle, job, _values in prepared:

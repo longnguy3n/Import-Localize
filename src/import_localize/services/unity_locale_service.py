@@ -28,6 +28,10 @@ class UnityLocaleError(ValueError):
     pass
 
 
+class StalePreviewError(UnityLocaleError):
+    """An input or target no longer matches the reviewed transfer."""
+
+
 # Dicegeon's I2 enum with TextMeshPro enabled (no NGUI/TK2D/SVG).
 TERM_TYPES = ("Text", "Font", "Texture", "AudioClip", "GameObject", "Sprite",
               "Material", "Child", "Mesh", "TextMeshPFont", "Object", "Video")
@@ -510,9 +514,9 @@ def check_folder_selections(selections):
     for role, folder, expected in selections:
         scan = scan_folder(folder, role)
         if scan.issues:
-            raise UnityLocaleError("\n".join(scan.issues))
+            raise StalePreviewError("\n".join(scan.issues))
         if set(scan.paths) != set(expected):
-            raise UnityLocaleError(f"Danh sách file trong {folder} đã thay đổi. Quét lại thư mục rồi xem trước.")
+            raise StalePreviewError(f"Danh sách file trong {folder} đã thay đổi. Quét lại thư mục rồi xem trước.")
 
 
 def _validate_pair_identity(asset, csv_path, role):
@@ -722,7 +726,7 @@ def apply_plan(plan: LocalePlan, backup_root: Path, *, progress: Callable[[int, 
     for path, raw in expected.items():
         report(f"Đang kiểm tra: {path.name}")
         if not _unchanged(path, raw):
-            raise UnityLocaleError(f"{path.name} đã thay đổi sau khi xem trước. Hãy xem trước lại.")
+            raise StalePreviewError(f"{path.name} đã thay đổi sau khi xem trước. Hãy xem trước lại.")
         report(f"Đã kiểm tra: {path.name}", done=True)
     backup = backup_root / (datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:8])
     backup.mkdir(parents=True, exist_ok=False)
@@ -750,12 +754,12 @@ def apply_plan(plan: LocalePlan, backup_root: Path, *, progress: Callable[[int, 
         for path, raw in expected.items():
             report(f"Đang kiểm tra lại: {path.name}")
             if not _unchanged(path, raw):
-                raise UnityLocaleError(f"{path.name} vừa thay đổi. Hãy xem trước lại.")
+                raise StalePreviewError(f"{path.name} vừa thay đổi. Hãy xem trước lại.")
             report(f"Đã kiểm tra lại: {path.name}", done=True)
         for change, temporary in zip(plan.changes, staged):
             report(f"Đang ghi: {change.path.name}")
             if not _unchanged(change.path, change.before):
-                raise UnityLocaleError(f"{change.path.name} vừa thay đổi trước khi ghi.")
+                raise StalePreviewError(f"{change.path.name} vừa thay đổi trước khi ghi.")
             os.replace(temporary, change.path)
             written.append(change)
             report(f"Đã ghi: {change.path.name}", done=True)
@@ -777,7 +781,8 @@ def apply_plan(plan: LocalePlan, backup_root: Path, *, progress: Callable[[int, 
             except Exception as rollback_error:
                 failures.append(f"{change.path}: {rollback_error}")
         detail = "\nKhông tự khôi phục được: " + "; ".join(failures) if failures else "\nCác file đã ghi đã được khôi phục."
-        raise UnityLocaleError(f"Ghi thất bại: {exc}{detail}\nBản sao lưu: {backup}") from exc
+        error = StalePreviewError if failures or isinstance(exc, StalePreviewError) else UnityLocaleError
+        raise error(f"Ghi thất bại: {exc}{detail}\nBản sao lưu: {backup}") from exc
     finally:
         report("Đang dọn file tạm…")
         for path in staged:

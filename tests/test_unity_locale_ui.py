@@ -24,6 +24,34 @@ def drain(app, dialog):
     assert dialog.worker is None
 
 
+def test_local_write_retry_reuses_snapshot_and_blocks_changed_target(app, tmp_path, monkeypatch):
+    from import_localize.ui import unity_locale_dialog
+    from import_localize.services.unity_locale_service import apply_plan
+    asset = tmp_path / "locale_en.asset"
+    asset.write_text(ASSET, encoding="utf-8")
+    dest = tmp_path / "upload_en.csv"
+    dialog = unity_locale_dialog.UnityLocaleDialog(AppSettings(
+        unity_asset_files=[str(asset)], unity_export_csv_files=[str(dest)], unity_mode="export"))
+    try:
+        dialog.preview()
+        drain(app, dialog)
+        snapshot = dialog.plan
+        def locked(*args, **kwargs):
+            raise PermissionError("File đang mở")
+        monkeypatch.setattr(unity_locale_dialog, "apply_plan", locked)
+        dialog.apply()
+        drain(app, dialog)
+        assert dialog.plan is snapshot and dialog.apply_button.isEnabled()
+        monkeypatch.setattr(unity_locale_dialog, "apply_plan", apply_plan)
+        dest.write_text("Changed by another app")
+        dialog.apply()
+        drain(app, dialog)
+        assert dialog.plan is None and not dialog.apply_button.isEnabled()
+        assert dest.read_text() == "Changed by another app"
+    finally:
+        dialog.close()
+
+
 def test_preview_apply_export_and_settings(app, tmp_path, monkeypatch):
     monkeypatch.setattr(unity_locale_dialog, "USER_CONFIG_DIR", tmp_path / "config")
     asset = tmp_path / "locale_en.asset"

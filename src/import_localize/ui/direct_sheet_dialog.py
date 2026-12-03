@@ -12,6 +12,7 @@ from .transfer_preview import TransferPreview
 from .feature_workspace import TransferDirections, open_child_feature
 from import_localize.app.paths import USER_CONFIG_DIR
 from import_localize.services.direct_transfer import apply_transfer, prepare_transfer
+from import_localize.services.unity_locale_service import StalePreviewError
 from import_localize.services.desc_annotations import DescAnnotations, upload_mapping_path
 from .unity_audit import asset_audit_sources, review_sources
 
@@ -26,6 +27,7 @@ class TransferWorker(QThread):
         self.result = None
         self.error = None
         self.cancelled = False
+        self.stale = False
 
     def run(self):
         try:
@@ -35,6 +37,7 @@ class TransferWorker(QThread):
             self.error = str(exc) or "Đã dừng tác vụ."
         except Exception as exc:
             self.error = str(exc) or "Đã dừng tác vụ."
+            self.stale = isinstance(exc, StalePreviewError)
 
 
 class DirectSheetDialog(QDialog):
@@ -167,6 +170,8 @@ class DirectSheetDialog(QDialog):
             self.invalidate()
 
     def set_folder_files(self, paths, folder, issues=()):
+        if (self.asset_folder, self.paths, self.folder_issues) == (str(folder or ""), list(paths), tuple(issues)):
+            return
         self.asset_folder = str(folder or "")
         self.paths = [Path(path) for path in paths]
         self.folder_issues = tuple(issues)
@@ -276,7 +281,8 @@ class DirectSheetDialog(QDialog):
     def stop(self):
         if self.worker:
             self.worker.requestInterruption()
-            self.status.setText("Đang dừng…")
+            self.status.setText("Đang dừng. Nếu đã gửi gói ghi, app sẽ chờ gói hiện tại kết thúc."
+                                if self.upload and self.worker.operation == "apply" else "Đang dừng…")
             self.stop_button.setEnabled(False)
             self.log_emitted.emit("WARNING", "Đã yêu cầu dừng tác vụ.")
 
@@ -297,7 +303,6 @@ class DirectSheetDialog(QDialog):
         if self.plan is None or self.worker:
             return
         plan = self.plan
-        self.plan = None
         self.status.setText("Đang ghi dữ liệu đã xem trước…")
         self.start_task("apply", lambda progress, cancel: apply_transfer(
             plan, USER_CONFIG_DIR / "unity_backups", progress_callback=progress, cancel_callback=cancel,
@@ -306,14 +311,15 @@ class DirectSheetDialog(QDialog):
 
     def check_mapping(self):
         if not self.worker:
-            self.invalidate()
+            marks = self.annotations.entries()
             review_sources("mapping", self, self.settings, None, self.annotations)
+            if marks != self.annotations.entries():
+                self.invalidate()
 
     def check_language(self):
         self.review("language")
 
     def review(self, kind):
-        self.invalidate()
         paths = list(self.paths)
         self.status.setText("Đang đọc nội dung các asset…")
         self.start_task(kind, lambda progress, cancel: asset_audit_sources(paths, progress, cancel))
@@ -344,53 +350,61 @@ class DirectSheetDialog(QDialog):
         self.worker = None
         worker.deleteLater()
         if worker.error is not None:
-            self.changes.hide()
-            self.plan = None
-            self.status.setText(worker.error)
+            if worker.stale:
+                self.invalidate()
+            retry = f" Bấm “{self.apply_button.text()}” để thử lại." if self.plan and worker.operation == "apply" else ""
+            self.status.setText(worker.error + retry)
             self.log_emitted.emit("WARNING" if worker.cancelled else "FAIL", worker.error)
         elif worker.operation == "preview":
-            self.plan = worker.result
-            self.sheet.setText(self.plan.spreadsheet_name)
-            self.log_emitted.emit("SUCCESS", f"Đã xem trước {len(self.plan.pairs)} cặp · {self.plan.spreadsheet_name}")
-            self.table.setVisible(not self.folder_only)
-            self.table.setRowCount(len(self.plan.pairs))
-            for row, pair in enumerate(self.plan.pairs):
-                source, target = (pair.asset_path.name, pair.tab_name) if self.upload else (pair.tab_name, pair.asset_path.name)
-                for col, text in enumerate((source, target, str(pair.row_count), pair.summary)):
-                    item = QTableWidgetItem(text)
-                    item.setToolTip(str(pair.asset_path) if col == (0 if self.upload else 1) else text)
-                    self.table.setItem(row, col, item)
-            changes = []
-            for pair in self.plan.pairs:
-                names = (pair.asset_path.name, pair.tab_name) if self.upload else (pair.tab_name, pair.asset_path.name)
-                changes.append((*names, pair.stats, pair.summary))
-                self.log_emitted.emit("INFO", f"{names[0]} → {names[1]} · {pair.summary}")
-            self.changes.show_changes(changes)
-            self.table.resizeRowsToContents()
-            self.table.setMinimumHeight(min(280, self.table.horizontalHeader().height() + self.table.verticalHeader().length() + 6))
-            count, title = len(self.plan.pairs), self.plan.spreadsheet_name
-            self.apply_button.setToolTip(f"Ghi {count} tab vào bảng tính {title}." if self.upload else
-                                         f"Ghi {count} asset từ bảng tính {title}.")
-            if self.upload:
-                new = sum(pair.tab_id is None for pair in self.plan.pairs)
-                actions = []
-                if new:
-                    actions.append(f"tạo {new} tab")
-                if new < count:
-                    actions.append(f"thay nội dung {count - new} tab")
-                self.status.setText(f"Khi ghi vào {title}, app sẽ " + " và ".join(actions) + ".")
-            else:
-                self.status.setText(f"Sẵn sàng ghi {count} asset từ {title}. Lưu asset và thoát Play Mode trước khi ghi. App sẽ tạo bản sao lưu.")
+            self.show_plan(worker.result)
         elif worker.operation in ("mapping", "language"):
             self.update_controls()
+            marks = self.annotations.entries()
             review_sources(worker.operation, self, self.settings, worker.result, self.annotations)
-            self.invalidate()
+            if self.upload and marks != self.annotations.entries():
+                self.invalidate()
         else:
+            self.plan = None
             self.backup_path = worker.result
             self.backup_button.setVisible(self.backup_path is not None)
             self.status.setText(f"Đã ghi {self.table.rowCount()} tab." if self.upload else
                                 f"Đã ghi {self.table.rowCount()} asset. Mở lại Unity hoặc Refresh để nạp bản dịch.")
             self.log_emitted.emit("SUCCESS", self.status.text())
+        self.update_controls()
+
+    def show_plan(self, plan):
+        self.plan = plan
+        self.sheet.setText(self.plan.spreadsheet_name)
+        self.log_emitted.emit("SUCCESS", f"Đã xem trước {len(self.plan.pairs)} cặp · {self.plan.spreadsheet_name}")
+        self.table.setVisible(not self.folder_only)
+        self.table.setRowCount(len(self.plan.pairs))
+        for row, pair in enumerate(self.plan.pairs):
+            source, target = (pair.asset_path.name, pair.tab_name) if self.upload else (pair.tab_name, pair.asset_path.name)
+            for col, text in enumerate((source, target, str(pair.row_count), pair.summary)):
+                item = QTableWidgetItem(text)
+                item.setToolTip(str(pair.asset_path) if col == (0 if self.upload else 1) else text)
+                self.table.setItem(row, col, item)
+        changes = []
+        for pair in self.plan.pairs:
+            names = (pair.asset_path.name, pair.tab_name) if self.upload else (pair.tab_name, pair.asset_path.name)
+            changes.append((*names, pair.stats, pair.summary))
+            self.log_emitted.emit("INFO", f"{names[0]} → {names[1]} · {pair.summary}")
+        self.changes.show_changes(changes)
+        self.table.resizeRowsToContents()
+        self.table.setMinimumHeight(min(280, self.table.horizontalHeader().height() + self.table.verticalHeader().length() + 6))
+        count, title = len(self.plan.pairs), self.plan.spreadsheet_name
+        self.apply_button.setToolTip(f"Ghi {count} tab vào bảng tính {title}." if self.upload else
+                                     f"Ghi {count} asset từ bảng tính {title}.")
+        if self.upload:
+            new = sum(pair.tab_id is None for pair in self.plan.pairs)
+            actions = []
+            if new:
+                actions.append(f"tạo {new} tab")
+            if new < count:
+                actions.append(f"thay nội dung {count - new} tab")
+            self.status.setText(f"Khi ghi vào {title}, app sẽ " + " và ".join(actions) + ".")
+        else:
+            self.status.setText(f"Sẵn sàng ghi {count} asset từ {title}. Lưu asset và thoát Play Mode trước khi ghi. App sẽ tạo bản sao lưu.")
         self.update_controls()
 
     def open_backup(self):

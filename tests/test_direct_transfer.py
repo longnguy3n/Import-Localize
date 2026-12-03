@@ -146,6 +146,26 @@ def test_ambiguous_or_stale_pairs_block_writes(world, tmp_path):
     assert not state.writes
 
 
+def test_restore_checks_existing_content_and_retry_recognizes_only_own_new_tab(world, tmp_path, monkeypatch):
+    state, asset = world
+    monkeypatch.setattr(sheets, "validate_upload_headers", lambda *args, **kw: None)
+    plan = direct.prepare_transfer("upload", "url", [asset])
+    plan.receipt.created_ids["upload_en"] = 17
+    plan.reusing = True
+    state.tabs = [SimpleNamespace(title="upload_en", id=17)]
+    state.payloads[17] = b""
+    direct.apply_transfer(plan, tmp_path)
+    assert len(state.writes) == 1
+    state.tabs[0].id = 18
+    with pytest.raises(direct.StalePreviewError):
+        direct.apply_transfer(plan, tmp_path)
+    state.tabs[0].id = 17
+    state.payloads[17] = b"Key,English\na,edited"
+    with pytest.raises(direct.StalePreviewError, match="Nội dung"):
+        direct.apply_transfer(plan, tmp_path)
+    assert len(state.writes) == 1
+
+
 def test_export_annotates_only_matching_locale_and_retains_original_bytes(world):
     base = b"Key,Type,Desc,English\r\n001,Text,old,yes\r\n"
     marks = DescAnnotations()

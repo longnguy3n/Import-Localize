@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from concurrent.futures import CancelledError
+import hashlib
+import json
 from pathlib import Path
 from typing import Literal
 
 from import_localize.models.import_job import CsvBundle, ImportJob
 from import_localize.services import google_service as sheets
+from import_localize.services.sheet_write_batch import WriteReceipt
 from import_localize.services.desc_annotations import clean_upload_mapping
 from import_localize.services.csv_service import bundle_from_asset_rows, validate_worksheet_title
 from import_localize.services.transfer_files import (
@@ -14,7 +18,7 @@ from import_localize.services.transfer_files import (
 )
 from import_localize.services.unity_locale_service import (
     ChangeStats, export_change_stats, LocalePlan, UnityLocaleError, apply_plan, check_folder_selections, export_rows, import_change,
-    read_asset,
+    read_asset, StalePreviewError,
 )
 
 
@@ -36,6 +40,13 @@ class TransferPlan:
     pairs: list[TransferPair] = field(default_factory=list)
     uploads: list[tuple[CsvBundle, ImportJob]] = field(default_factory=list, repr=False)
     files: LocalePlan = field(default_factory=lambda: LocalePlan([], {}), repr=False)
+    receipt: WriteReceipt = field(default_factory=WriteReceipt, repr=False)
+    before_upload: dict[str, bytes] = field(default_factory=dict, repr=False)
+    reusing: bool = False
+
+
+def _rows_digest(rows):
+    return hashlib.sha256(json.dumps(rows, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).digest()
 
 
 def _preview_inputs(connection, paths, role, tabs, cancel_callback, progress_callback):
@@ -97,6 +108,7 @@ def prepare_transfer(direction, spreadsheet_url: str, asset_paths: list[Path], *
         code = asset.languages[0]["Code"]
         name = tab.title if tab else validate_worksheet_title(prefix + code)
         if direction == "upload":
+            plan.before_upload[name] = _rows_digest(tab_rows)
             job = ImportJob((str(asset.path),), spreadsheet_url, sheet_name=name,
                             value_input_option=value_input_option)
             rows = export_rows(asset, annotations=annotations)
@@ -152,21 +164,36 @@ def apply_transfer(plan: TransferPlan, backup_root: Path, *, progress_callback=N
         # apply_plan validates the local targets, stages backups and owns rollback.
         return apply_plan(plan.files, backup_root, progress=progress)
 
+    reusing, plan.reusing = plan.reusing, True
     for path, raw in plan.files.sources.items():
         sheets._check_cancel(cancel_callback)
         if not path.is_file() or path.read_bytes() != raw:
-            raise UnityLocaleError(f"{path.name} đã thay đổi. Hãy xem trước lại.")
+            raise StalePreviewError(f"{path.name} đã thay đổi. Hãy xem trước lại.")
     sheets._progress(progress_callback, 0, "Đang kiểm tra lại tab đích…")
     connection = sheets.connect_to_spreadsheet(plan.spreadsheet_url, cancel_callback=cancel_callback)
     tabs = sheets.transfer_tabs(connection, "upload")
+    plan.receipt.expected_ids = {pair.tab_name: pair.tab_id for pair in plan.pairs}
+    existing = []
     for pair in plan.pairs:
         matches = tabs.get(parse_tab_code(pair.tab_name, "upload"), [])
-        if pair.tab_id is None and not matches:
+        if pair.tab_id is None and not matches and not plan.receipt.attempted:
             continue
-        if len(matches) != 1 or (matches[0].id, matches[0].title) != (pair.tab_id, pair.tab_name):
-            raise UnityLocaleError(f"Tab {pair.tab_name} đã thay đổi. Hãy xem trước lại.")
-    sheets.validate_upload_headers(connection, [pair.tab_name for pair in plan.pairs if pair.tab_id is not None],
-                                  cancel_callback=cancel_callback)
+        expected_id = pair.tab_id if pair.tab_id is not None else plan.receipt.created_ids.get(pair.tab_name)
+        if len(matches) != 1 or (matches[0].id, matches[0].title) != (expected_id, pair.tab_name):
+            raise StalePreviewError(f"Tab {pair.tab_name} đã thay đổi. Hãy xem trước lại.")
+        existing.append(matches[0])
+    if reusing and not plan.receipt.attempted:
+        for start in range(0, len(existing), 4):
+            batch = existing[start:start + 4]
+            current = sheets.read_preview_rows(connection, batch, cancel_callback=cancel_callback)
+            for tab in batch:
+                if plan.before_upload[tab.title] != _rows_digest(current[tab.id]):
+                    raise StalePreviewError(f"Nội dung tab {tab.title} đã thay đổi. Hãy xem trước lại.")
+    try:
+        sheets.validate_upload_headers(connection, [tab.title for tab in existing],
+                                      cancel_callback=cancel_callback)
+    except TransferFileError as exc:
+        raise StalePreviewError(str(exc)) from exc
     check_folder_selections(plan.files.folder_selections)
     write_started = False
 
@@ -178,7 +205,9 @@ def apply_transfer(plan: TransferPlan, backup_root: Path, *, progress_callback=N
 
     try:
         sheets.upload_bundles_fast(connection, plan.uploads, progress_callback=upload_progress, log_callback=log_callback,
-                                   cancel_callback=cancel_callback)
+                                   cancel_callback=cancel_callback, receipt=plan.receipt)
+    except (StalePreviewError, CancelledError):
+        raise
     except Exception as exc:
         if not write_started:
             raise
