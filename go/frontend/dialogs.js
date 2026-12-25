@@ -260,16 +260,24 @@ export function openLengths(app) {
   const bound = () => Math.min(1000, Math.max(101, Math.round(Number(limit.value)) || 130));
   const filter = offset => ({status: level.value, locale: language.value, query: search.value, limit: bound(), offset});
   const selection = new Selection(() => { list.redraw(); actions(); });
-  const list = virtual('lengths', ['Mức độ', 'Key', 'Ngôn ngữ', 'Ký tự EN', 'Ký tự dịch', '% so với EN', 'Tiếng Anh', 'Bản dịch'], [150, 185, 84, 76, 78, 92, 240, 240],
-    offset => api.Lengths(filter(offset)), row => {
+  const list = virtual('lengths', ['Chọn', 'Mức độ', 'Key', 'Ngôn ngữ', 'Ký tự EN', 'Ký tự dịch', '% so với EN', 'Tiếng Anh', 'Bản dịch'], [60, 150, 185, 84, 76, 78, 92, 230, 230],
+    offset => api.Lengths(filter(offset)), (row, index) => {
       const tip = `${row.key} · ${row.locale}\n${row.problem || levels[row.level]}\n\nEN\n${row.english}\n\n${row.locale}\n${row.translation}`;
       const values = [levels[row.level], row.key, row.locale, row.original, row.translated, row.problem ? '—' : (100 * row.translated / row.original).toFixed(1) + '%', row.english, row.translation];
       const cells = values.map((value, i) => el('td', {class: 'one' + (i ? '' : ' fill ' + levelColors[row.level]), title: tip}, String(value)));
       if (row.problem) comment(cells[0], () => el('p', {}, row.problem));
-      return cells;
+      const box = el('input', {type: 'checkbox', checked: selection.rows.has(index), tabIndex: -1, 'aria-label': 'Chọn ' + row.key});
+      const pick = el('td', {class: 'one tick', onclick: event => {
+        event.stopPropagation();
+        if (task.busy) event.preventDefault();
+        else if (event.shiftKey) selection.extend(index);
+        else selection.toggle(index);
+      }}, box);
+      return [pick, ...cells];
     }, selection);
   const actions = () => {
     select.disabled = task.busy || !total;
+    clear.disabled = task.busy || !selection.rows.size;
     send.disabled = task.busy || !selection.rows.size;
     send.textContent = `Gửi Desc lên Sheet (${selection.rows.size})…`;
   };
@@ -292,7 +300,8 @@ export function openLengths(app) {
     await show();
     app.log('INFO', `Đã kiểm tra độ dài ${count} cặp key/ngôn ngữ.`);
   }, (_, text, failed) => { status.textContent = text; if (failed) app.log('WARNING', text); });
-  const again = button('Kiểm tra lại', scan), select = button('Chọn tất cả đang hiện', () => selection.all());
+  const again = button('Kiểm tra lại', scan), select = button('Chọn tất cả đang hiện', () => selection.all()), clear = button('Bỏ chọn hết', () => { selection.rows.clear(); selection.changed(); });
+  select.title = 'Tick từng dòng, hoặc giữ Shift để chọn cả đoạn.';
   const send = button('', () => sendDesc(app, {kind: 'length', filter: filter(0), ranges: selection.ranges()}, 'Text length', (_, text) => { status.textContent = text; }), 'primary');
   send.title = 'Ghi Text length vào Desc trên Sheet cho dòng đỏ hoặc vàng đã chọn.';
   actions();
@@ -303,7 +312,7 @@ export function openLengths(app) {
   const node = dialog('Kiểm tra độ dài bản dịch', [1120, 650], close => [
     bar(el('span', {}, 'Xanh ≤ 100% EN   ·   Vàng đến ngưỡng đỏ   ·   Đỏ khi vượt'), limit, '% EN', grow(), again),
     el('p', {}, 'So số ký tự theo cùng key. App bỏ qua thẻ định dạng thông dụng và tính mỗi placeholder như {0} là một ký tự.'),
-    bar(level, language, search), status, list, bar(select, grow(), send, button('Đóng', close))],
+    bar(level, language, search), status, list, bar(select, clear, grow(), send, button('Đóng', close))],
   {closing: () => { if (task.busy) { leaving = true; api.Stop(); } return !task.busy; }, closed: () => { quiet(); app.refresh(); }});
   findKey(node, search);
   scan();
