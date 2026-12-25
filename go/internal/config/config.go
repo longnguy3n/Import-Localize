@@ -9,7 +9,7 @@ import (
 )
 
 // Version is replaced by tests of the updater.
-var Version = "3.2.1"
+var Version = "3.2.2"
 
 // Dir is %APPDATA%\Import Localize.
 func Dir() string {
