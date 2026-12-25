@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -204,10 +205,44 @@ func (f *Fake) apply(op string, body []byte) (any, string) {
 						GridProperties struct{ RowCount, ColumnCount, FrozenRowCount *int }
 					}
 				}
+				UpdateCells *struct {
+					Start struct{ SheetID, RowIndex, ColumnIndex int }
+					Rows  []struct {
+						Values []struct {
+							UserEnteredValue struct{ StringValue string }
+						}
+					}
+				}
+				AppendDimension *struct{ SheetID, Length int }
+				DeleteDimension *struct {
+					Range struct{ SheetID, StartIndex, EndIndex int }
+				}
 			}
 		}
 		json.Unmarshal(body, &request)
+		byID := func(id int) *FakeTab {
+			return f.Tabs[slices.IndexFunc(f.Tabs, func(t *FakeTab) bool { return t.ID == id })]
+		}
 		for _, item := range request.Requests {
+			if u := item.UpdateCells; u != nil {
+				for i, row := range u.Rows {
+					for j, value := range row.Values {
+						byID(u.Start.SheetID).Cells[u.Start.RowIndex+i][u.Start.ColumnIndex+j] = value.UserEnteredValue.StringValue
+					}
+				}
+				continue
+			}
+			if a := item.AppendDimension; a != nil {
+				tab := byID(a.SheetID)
+				tab.resize(tab.Rows+a.Length, tab.Columns)
+				continue
+			}
+			if d := item.DeleteDimension; d != nil {
+				tab := byID(d.Range.SheetID)
+				tab.Cells = slices.Delete(tab.Cells, d.Range.StartIndex, d.Range.EndIndex)
+				tab.Rows = len(tab.Cells)
+				continue
+			}
 			if add := item.AddSheet; add != nil {
 				p := add.Properties
 				if f.Tab(p.Title) != nil {

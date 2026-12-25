@@ -176,6 +176,17 @@ func CheckHeader(header []string, code, source, languageName string) error {
 	return nil
 }
 
+// TextColumn finds the translation column of a header accepted by CheckHeader.
+func TextColumn(header []string) int {
+	for i := 1; i < len(header); i++ {
+		name := pytext.Fold(pytext.Strip(strings.TrimPrefix(pytext.Strip(header[i]), "$")))
+		if !metadata[name] || keyColumns[name] {
+			return i
+		}
+	}
+	return -1
+}
+
 func declaredLanguage(header string) string {
 	token := pytext.Strip(strings.TrimPrefix(pytext.Strip(header), "$"))
 	if m := trailingCode.FindStringSubmatch(token); m != nil {

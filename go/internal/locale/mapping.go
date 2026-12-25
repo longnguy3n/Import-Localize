@@ -782,6 +782,15 @@ func (x *mappingIndex) audit(row mappingRecord, sourceLocale, source, problem st
 	report := func(status, expected, format string, args ...any) {
 		issues = append(issues, finding{status, expected, fmt.Sprintf(format, args...)})
 	}
+	// A form rejected for one term may be the right word for another term of the same text.
+	allowed := map[string]bool{}
+	for _, g := range groups {
+		for _, e := range g.chosen {
+			for _, name := range e.names(row.locale) {
+				allowed[normalize(name)] = true
+			}
+		}
+	}
 	for _, g := range groups {
 		term := g.forms[0]
 		if slices.ContainsFunc(g.chosen, func(e *mappingEntry) bool { _, ok := e.Translations[row.locale]; return !ok }) {
@@ -832,7 +841,8 @@ func (x *mappingIndex) audit(row mappingRecord, sourceLocale, source, problem st
 			}
 			continue
 		}
-		correct := whole && actualLabel == expectedLabel || !whole && contains(expected)
+		// Inside a sentence the listed aliases are accepted inflections; a label must match exactly.
+		correct := whole && actualLabel == expectedLabel || !whole && slices.ContainsFunc(entry.names(row.locale), contains)
 		var variants, rejected []string
 		definite := false
 		for _, v := range entry.Variants {
@@ -849,7 +859,7 @@ func (x *mappingIndex) audit(row mappingRecord, sourceLocale, source, problem st
 				continue
 			}
 			for _, form := range r.Forms {
-				if !contains(form) {
+				if allowed[normalize(form)] || !contains(form) {
 					continue
 				}
 				shown := "“" + form + "”"
@@ -883,11 +893,7 @@ func (x *mappingIndex) audit(row mappingRecord, sourceLocale, source, problem st
 					continue
 				}
 			}
-			observed := ""
-			if aliases := slices.DeleteFunc(slices.Clone(entry.Aliases[row.locale]), func(a string) bool { return !contains(a) }); len(aliases) > 0 {
-				observed = " Tìm thấy cách viết " + quoted2(aliases) + "."
-			}
-			report("review", expected, "Nguồn có “%s”. Chưa tìm thấy “%s” trong bản dịch.%s Cần kiểm tra cách diễn đạt trong câu.", term, expected, observed)
+			report("review", expected, "Nguồn có “%s”. Chưa tìm thấy “%s” trong bản dịch. Cần kiểm tra cách diễn đạt trong câu.", term, expected)
 		}
 	}
 	return issues, checked, whole

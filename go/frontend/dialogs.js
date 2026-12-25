@@ -51,6 +51,159 @@ export function openChanges(index, source, target, stats, status) {
   refresh();
 }
 
+// ---- fixes from a file ----------------------------------------------------------
+
+const fixStates = {added: 'Thêm', removed: 'Xóa', changed: 'Sửa', unchanged: 'Đã đúng', error: 'Không ghi được'};
+
+const fixGuide = path => `Khi sửa bản dịch, không sửa trực tiếp file .asset hay Google Sheet. Hãy xuất toàn bộ bản sửa vào một file để tôi duyệt trong app Import Localize:
+${path}
+
+Định dạng: CSV UTF-8, dòng đầu là tiêu đề, mỗi dòng là một key của một ngôn ngữ:
+language,term,action,english,current,new,reason
+
+- language: mã trong tên file locale_<mã>.asset, ví dụ vi, pt-BR, zh-CN.
+- term: key giữ nguyên từng ký tự.
+- action: change (sửa), add (thêm key mới) hoặc delete (xóa key khỏi ngôn ngữ đó).
+- english: câu tiếng Anh gốc, để đối chiếu placeholder.
+- current: chép nguyên văn bản dịch hiện có trong asset; để trống khi thêm hoặc xóa.
+- new: toàn bộ câu sau khi sửa, không chỉ phần thay đổi. Để trống khi xóa.
+- reason: lý do ngắn gọn bằng tiếng Việt.
+
+Mỗi cặp language và term chỉ có một dòng. Dùng thư viện CSV để ghi, vì nội dung có dấu phẩy, dấu nháy và xuống dòng thật. Ghi ra file tạm rồi đổi tên thành file trên, và thay cả file mỗi lần xuất.`;
+
+export function openFixes(app) {
+  const s = app.state();
+  const path = el('input', {type: 'text', class: 'grow', spellcheck: false, 'aria-label': 'File bản sửa'});
+  const pick = button('Chọn file…', () => use(api.ChooseFixFile())), copy = button('Sao chép hướng dẫn cho Claude', async () => {
+    await window.runtime.ClipboardSetText(fixGuide(path.value));
+    say('Đã sao chép hướng dẫn. Dán vào đoạn chat review để nó xuất bản sửa ra đúng file này.');
+  });
+  copy.title = 'Hướng dẫn định dạng và đường dẫn file để đoạn chat xuất bản sửa thay vì sửa trực tiếp.';
+  const target = (value, text) => el('label', {}, el('input', {type: 'radio', name: 'fixTarget', value, checked: value === (s.files.length ? 'unity' : 'sheet'), onchange: () => compare()}), el('span', {}, text));
+  const targets = el('div', {class: 'segments', role: 'radiogroup', 'aria-label': 'Nơi áp dụng'}, target('unity', 'Unity'), target('sheet', 'Google Sheet'));
+  const toSheet = () => targets.querySelector('input:checked').value === 'sheet';
+  const status = el('p', {role: 'status', class: 'pre'}), meter = el('progress', {max: 100, hidden: true});
+  const kind = el('select', {'aria-label': 'Loại bản sửa'}), language = el('select', {'aria-label': 'Ngôn ngữ'}), search = searchBox('Tìm key, nội dung hoặc lý do…');
+  const viewer = el('div', {class: 'viewer scroll', tabIndex: 0}), full = check('Hiện toàn văn', () => show());
+  let ready = false, stamp, accepted = 0, places = 0, leaving = false;
+  const say = text => { status.textContent = text; };
+  const filter = offset => ({status: kind.value, locale: language.value, query: search.value, offset});
+  const selection = new Selection(() => {
+    if (selection.rows.size > 1) selection.rows = new Set([selection.current]);
+    list.redraw(); show();
+  });
+  const list = virtual('fixes', ['Áp dụng', 'Thay đổi', 'Ngôn ngữ', 'Key', 'Cần xem', 'Lý do sửa'], [84, 118, 90, 270, 230, 200], async offset => {
+    const page = await api.Fixes(filter(offset));
+    accepted = page.counts.accepted ?? 0; places = page.counts.places ?? 0;
+    return page;
+  }, item => {
+    const usable = item.status !== 'error' && item.status !== 'unchanged';
+    const box = el('input', {type: 'checkbox', checked: item.accepted, disabled: !usable || task.busy, tabIndex: -1, 'aria-label': 'Áp dụng ' + item.key, onclick: event => { event.stopPropagation(); accept(() => api.AcceptFix(item.index, box.checked)); }});
+    const color = {error: 'removed', added: 'added', removed: 'removed', changed: 'changed', unchanged: 'unchanged'}[item.status];
+    return [el('td', {class: 'one tick'}, box), el('td', {class: 'one fill ' + color}, fixStates[item.status]), ...[item.language, item.key].map(text => el('td', {class: 'one', title: text}, text)),
+      el('td', {class: 'one' + (item.warning ? ' fill review' : ''), title: item.note}, item.note), el('td', {class: 'one', title: item.reason}, item.reason)];
+  }, selection);
+  const pressed = list.onkeydown;
+  list.onkeydown = event => {
+    const item = list.item(selection.current);
+    if (event.key === ' ' && item) { event.preventDefault(); accept(() => api.AcceptFix(item.index, !item.accepted)); } else pressed(event);
+  };
+  const show = () => {
+    const item = list.item(selection.current);
+    if (!item) return;
+    const out = [el('h3', {}, `${item.language} · ${item.key}`)];
+    if (item.note) out.push(el('p', {class: item.status === 'error' ? 'bad' : item.warning ? 'waiting' : 'muted'}, item.note));
+    if (item.reason) out.push(el('p', {}, 'Lý do sửa: ' + item.reason));
+    if (item.before !== null || item.after !== null) out.push(fieldDiff(item.before ?? undefined, item.status === 'removed' ? undefined : item.after ?? undefined, full.firstChild.checked));
+    if (item.based !== null) out.push(el('p', {}, el('b', {}, 'Nội dung mà bản sửa dựa vào')), el('p', {class: 'pre'}, item.based || '[Trống]'));
+    if (item.english) out.push(el('p', {}, el('b', {}, 'Tiếng Anh')), el('p', {class: 'pre'}, item.english));
+    viewer.replaceChildren(...out);
+  };
+  const controls = () => {
+    const busy = task.busy;
+    for (const control of [path, pick, again, closeButton, ...targets.querySelectorAll('input')]) control.disabled = busy;
+    for (const control of [kind, language, search, tickAll, untickAll]) control.disabled = busy || !ready;
+    stop.hidden = meter.hidden = !busy;
+    apply.disabled = busy || !ready || !accepted;
+    apply.textContent = `${toSheet() ? 'Ghi lên Sheet' : 'Ghi vào Unity'} (${accepted})`;
+  };
+  const refresh = async keep => {
+    if (!ready) return;
+    const row = selection.current, page = await list.refresh(keep);
+    if (!page) return;
+    if (!keep || row >= page.total) { if (page.total) selection.only(0); else viewer.replaceChildren('Không có bản sửa phù hợp với bộ lọc.'); } else show();
+    controls();
+  };
+  const accept = async change => {
+    try { await change(); } catch (error) { say(reason(error)); }
+    await refresh(true);
+  };
+  const progress = (percent, text, failed) => { meter.value = percent; say(text); if (failed) app.log(text.startsWith('Đã dừng') ? 'WARNING' : 'FAIL', text); };
+  const clear = text => { ready = false; accepted = 0; list.hidden = viewer.hidden = true; empty.hidden = false; empty.textContent = text; controls(); };
+  const compare = async done => {
+    if (task.busy) return;
+    const source = await api.FixFile();
+    stamp = source.stamp; path.value = source.path;
+    if (!stamp) { clear('Chưa có file bản sửa. App sẽ tự đối chiếu khi file xuất hiện ở đường dẫn trên.'); say(done || ''); return; }
+    ready = false;
+    const chosen = kind.value, code = language.value, sheet = toSheet();
+    const ok = await run(async () => {
+      say('Đang đọc file bản sửa và nơi áp dụng…');
+      const view = await api.CompareFixes(sheet), n = view.counts;
+      kind.replaceChildren(option('', 'Tất cả bản sửa'), ...Object.entries({...fixStates, warning: 'Cần xem lại'}).filter(([name]) => n[name]).map(([name, text]) => option(name, `${text} (${n[name]})`)), option('accepted', 'Đang chọn'));
+      language.replaceChildren(option('', 'Tất cả ngôn ngữ'), ...view.languages.map(name => option(name, name)));
+      for (const [select, value] of [[kind, chosen], [language, code]]) { select.value = value; if (select.selectedIndex < 0) select.value = ''; }
+      const counts = Object.entries(fixStates).filter(([name]) => n[name]).map(([name, text]) => `${text} ${n[name]}`).join(' · ');
+      const text = `${counts}${n.warning ? ` · ${n.warning} mục cần xem lại nên chưa được chọn` : ''}`;
+      app.log(n.warning || n.error ? 'WARNING' : 'INFO', `Đối chiếu ${baseName(source.path)} với ${view.title}: ${text}`);
+      say(done ? `${done}\n${text}` : text);
+      ready = true;
+    }, progress);
+    if (!ok) { clear('Chưa đối chiếu được bản sửa.'); return; }
+    list.hidden = viewer.hidden = false; empty.hidden = true;
+    await refresh();
+  };
+  const use = async change => {
+    try { const source = await change; path.value = source.path; } catch (error) { say(reason(error)); return; }
+    await compare();
+  };
+  const write = async () => {
+    const place = toSheet() ? `${places} tab upload trên Google Sheet` : `${places} asset Unity`;
+    if (await ask('Áp dụng bản sửa', `Ghi ${accepted} bản sửa đã chọn vào ${place}?\n\n${toSheet() ? 'App chỉ sửa các ô và dòng đã chọn. Sau đó chạy DG Dịch → Đồng bộ trên Sheet.' : 'Lưu asset và thoát Play Mode trước. App sẽ tạo bản sao lưu.'}`, ['Ghi', 'Hủy'], 1) !== 0) return;
+    let result;
+    const ok = await run(async () => { say('Đang ghi bản sửa…'); result = await api.ApplyFixes(); }, progress);
+    if (!ok) return;
+    app.log(result.failed ? 'FAIL' : 'SUCCESS', result.message);
+    backup.hidden = !result.backup;
+    if (result.failed && !result.stale) { say(result.message); return; }
+    await compare(result.message);
+  };
+  const again = button('Đối chiếu lại', () => compare()), stop = button('Dừng', () => api.Stop(), 'danger');
+  const tickAll = button('Chọn tất cả đang hiện', () => accept(() => api.AcceptFixes(filter(0), true))), untickAll = button('Bỏ chọn đang hiện', () => accept(() => api.AcceptFixes(filter(0), false)));
+  const backup = button('Mở bản sao lưu', () => api.OpenBackup().catch(error => say(reason(error)))), apply = button('', write, 'primary');
+  backup.hidden = true;
+  const empty = emptyText();
+  let closeButton;
+  path.onchange = () => use(api.SetFixFile(path.value));
+  kind.onchange = language.onchange = () => refresh();
+  search.oninput = later(() => refresh());
+  const quiet = onBusy(on => { controls(); if (!on && leaving) node.close(); });
+  const area = splitter(list, viewer, 250);
+  area.append(empty);
+  const node = dialog('Duyệt bản sửa từ file', [1040, 680], close => [
+    bar('File', path, pick, copy), bar('Áp dụng vào', targets, again, stop), status, meter, bar(kind, language, search, full), area,
+    bar(tickAll, untickAll, grow(), backup, apply, closeButton = button('Đóng', close))],
+  {closing: () => { if (task.busy) { leaving = true; api.Stop(); } return !task.busy; }, closed: () => { quiet(); clearInterval(watch); app.refresh(); }});
+  findKey(node, search);
+  // The chat replaces the file when it has new proposals.
+  const watch = setInterval(async () => {
+    if (task.busy || document.querySelectorAll('dialog').length > 1 || document.activeElement === path) return;
+    const now = await api.FixFile();
+    if (now.stamp !== stamp && !task.busy) compare('File bản sửa vừa thay đổi, app đã đối chiếu lại.');
+  }, 1500);
+  compare();
+}
+
 // ---- pending marks ----------------------------------------------------------------
 
 export function openMarks(changed) {
@@ -630,6 +783,9 @@ Dán link Google Sheets hoặc Drive ở đầu màn hình rồi kiểm tra tên
 *Unity → Sheet* ghi từng asset lên tab upload_<mã> cùng mã. Tab chưa có sẽ được tạo, tab có nội dung khác sẽ được thay nội dung.
 *Sheet → Unity* nhận từng tab export_<mã> vào asset cùng mã. Lưu asset và thoát Play Mode trước khi ghi. App sao lưu asset trước khi ghi. Mở lại Unity hoặc Refresh để nạp bản dịch.
 Bấm *Xem trước* để đối chiếu trước khi ghi. Đọc từng hàng từ *Nguồn* sang *Đích*. Các ô màu cho biết số key thêm (xanh lá), xóa (đỏ), sửa (vàng) và giữ (xám).
+# Duyệt bản sửa từ file
+Mở *Kiểm tra dữ liệu → Duyệt bản sửa từ file…*. Bấm *Sao chép hướng dẫn cho Claude* rồi dán vào đoạn chat review để nó xuất bản sửa ra file. App tự đối chiếu khi file thay đổi và cho biết key nào được thêm, sửa hoặc xóa.
+Chọn *Unity* hoặc *Google Sheet*, bỏ dấu các mục không đồng ý rồi ghi. Sau khi ghi lên Sheet, chạy DG Dịch → Đồng bộ trên Sheet.
 # Ví dụ ghép mã pt-BR
 *locale_pt-BR.asset* ghi lên tab *upload_pt-BR* và nhận từ tab *export_pt-BR*. Tên file, cột dịch Portuguese (Brazil) và mLanguages.Code trong asset cùng chỉ mã pt-BR. Mỗi mã chỉ có một file và một tab cho mỗi chiều.
 # Kiểm tra dữ liệu

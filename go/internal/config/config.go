@@ -9,7 +9,7 @@ import (
 )
 
 // Version is replaced by tests of the updater.
-var Version = "3.0.1"
+var Version = "3.1.0"
 
 // Dir is %APPDATA%\Import Localize.
 func Dir() string {
@@ -27,6 +27,7 @@ type Settings struct {
 	ValueInputOption string `json:"value_input_option"`
 	UnityFolder      string `json:"unity_folder"`
 	MappingPath      string `json:"mapping_path"`
+	FixFile          string `json:"fix_file"`
 	Direction        string `json:"direct_direction"`
 	WindowWidth      int    `json:"window_width"`
 	WindowHeight     int    `json:"window_height"`
@@ -68,6 +69,7 @@ func Load(path string) Settings {
 	text("value_input_option", &s.ValueInputOption)
 	text("unity_folder", &s.UnityFolder)
 	text("mapping_path", &s.MappingPath)
+	text("fix_file", &s.FixFile)
 	text("direct_direction", &s.Direction)
 	size("window_width", &s.WindowWidth, 700)
 	size("window_height", &s.WindowHeight, 600)

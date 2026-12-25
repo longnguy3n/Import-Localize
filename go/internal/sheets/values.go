@@ -328,6 +328,8 @@ func structure(targets []*Target, live map[string]Tab) (requests []any) {
 	return requests
 }
 
+func (t Tab) key() string { return pytext.Fold(t.Title) }
+
 func (b *Book) byTitle() map[string]Tab {
 	out := map[string]Tab{}
 	for _, tab := range b.Tabs {

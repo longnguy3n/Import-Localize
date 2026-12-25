@@ -45,6 +45,7 @@ type App struct {
 	marks    map[string]*locale.Marks // per spreadsheet
 
 	reviews    map[bool]*review // by upload
+	fixes      *transfer.FixPlan
 	descPlan   *locale.Plan
 	duplicates *locale.DuplicateScan
 	lengths    []locale.LengthRow
@@ -161,6 +162,9 @@ func (a *App) change(edit func(s *config.Settings)) (State, error) {
 	}
 	before := a.settings
 	edit(&a.settings)
+	if a.settings.UnityFolder != before.UnityFolder || a.settings.SheetURL != before.SheetURL {
+		a.fixes = nil
+	}
 	if a.settings.UnityFolder != before.UnityFolder || a.settings.MappingPath != before.MappingPath {
 		a.descPlan, a.duplicates, a.lengths, a.mapping = nil, nil, nil, nil
 	}
@@ -271,6 +275,7 @@ func (a *App) SignOut() (State, error) {
 	err := a.client.Auth.SignOut()
 	a.mu.Lock()
 	clear(a.reviews) // they belonged to the old account
+	a.fixes = nil
 	a.mu.Unlock()
 	state, saved := a.change(func(*config.Settings) {})
 	return state, errors.Join(err, saved)
@@ -882,6 +887,7 @@ func (a *App) edit(name string, plan *locale.Plan) (*Outcome, error) {
 	})
 	a.mu.Lock()
 	clear(a.reviews)
+	a.fixes = nil
 	a.descPlan, a.duplicates, a.lengths, a.mapping = nil, nil, nil, nil
 	a.mu.Unlock()
 	if err != nil {
@@ -889,6 +895,202 @@ func (a *App) edit(name string, plan *locale.Plan) (*Outcome, error) {
 	}
 	a.backup = backup
 	return &Outcome{Message: fmt.Sprintf("%s: đã ghi %d asset.", name, len(plan.Changes)), Backup: true, Path: backup}, nil
+}
+
+// ---- fixes from a file --------------------------------------------------------
+
+type FixSource struct {
+	Path  string `json:"path"`
+	Stamp string `json:"stamp"` // changes with the file; empty while it does not exist
+}
+
+func (a *App) fixPath() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.settings.FixFile != "" {
+		return a.settings.FixFile
+	}
+	home, _ := os.UserHomeDir()
+	if folder := filepath.Join(home, "Documents"); isFolder(folder) {
+		home = folder
+	}
+	return filepath.Join(home, "ban_sua_locale.csv")
+}
+
+func isFolder(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
+}
+
+func (a *App) FixFile() FixSource {
+	source := FixSource{Path: a.fixPath()}
+	if info, err := os.Stat(source.Path); err == nil && info.Mode().IsRegular() {
+		source.Stamp = fmt.Sprintf("%d-%d", info.ModTime().UnixNano(), info.Size())
+	}
+	return source
+}
+
+func (a *App) SetFixFile(path string) (FixSource, error) {
+	path = strings.Trim(strings.TrimSpace(path), `"`)
+	var err error
+	if path != "" && !filepath.IsAbs(path) {
+		err = errors.New("Nhập đường dẫn đầy đủ của file bản sửa.")
+	} else {
+		err = a.remember(func(s *config.Settings) { s.FixFile = path })
+	}
+	return a.FixFile(), err
+}
+
+func (a *App) ChooseFixFile() (FixSource, error) {
+	path, err := a.host.PickFile("Chọn file bản sửa", "*.csv;*.tsv;*.json")
+	if err != nil || path == "" {
+		return a.FixFile(), err
+	}
+	return a.SetFixFile(path)
+}
+
+type FixView struct {
+	Title     string         `json:"title"`
+	Counts    map[string]int `json:"counts"`
+	Languages []string       `json:"languages"`
+}
+
+// CompareFixes reads the file again and compares it with Unity or the spreadsheet.
+func (a *App) CompareFixes(upload bool) (*FixView, error) {
+	return task(a, func(ctx context.Context) (*FixView, error) {
+		path := a.fixPath()
+		a.mu.Lock()
+		old, s := a.fixes, a.settings
+		a.fixes = nil
+		a.mu.Unlock()
+		fixes, err := locale.ReadFixes(path)
+		if err != nil {
+			return nil, err
+		}
+		plan, err := transfer.PrepareFixes(ctx, a.client, transfer.Request{Upload: upload, Link: s.SheetURL, Folder: s.UnityFolder}, fixes, a.progress, a.info)
+		if err != nil {
+			return nil, err
+		}
+		plan.Keep(old)
+		a.mu.Lock()
+		a.fixes = plan
+		a.mu.Unlock()
+		view := &FixView{Title: plan.Title, Counts: map[string]int{}, Languages: []string{}}
+		for i := range plan.Items {
+			item := &plan.Items[i]
+			view.Counts[item.Status]++
+			if item.Warning {
+				view.Counts["warning"]++
+			}
+			if !slices.Contains(view.Languages, item.Language) {
+				view.Languages = append(view.Languages, item.Language)
+			}
+		}
+		slices.Sort(view.Languages)
+		return view, nil
+	})
+}
+
+func (a *App) filterFixes(f Filter) (found []*transfer.FixItem) {
+	if a.fixes == nil {
+		return nil
+	}
+	for i := range a.fixes.Items {
+		item := &a.fixes.Items[i]
+		kind := f.Status == "" || f.Status == item.Status || f.Status == "warning" && item.Warning || f.Status == "accepted" && item.Accepted
+		if kind && (f.Locale == "" || f.Locale == item.Language) && f.matches(item.Key, item.Reason, item.Note, text(item.Before), text(item.After)) {
+			found = append(found, item)
+		}
+	}
+	rank := func(item *transfer.FixItem) int { // what needs a decision comes first
+		switch {
+		case item.Warning:
+			return 0
+		case item.Applicable():
+			return 1
+		case item.Status == "error":
+			return 2
+		}
+		return 3
+	}
+	slices.SortStableFunc(found, func(x, y *transfer.FixItem) int { return rank(x) - rank(y) })
+	return found
+}
+
+func text(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+func (a *App) Fixes(f Filter) Page {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	page := pageOf(a.filterFixes(f), f.Offset, map[string]int{})
+	// Copies: the page is encoded after the lock is released.
+	items := []transfer.FixItem{}
+	for _, item := range page.Items.([]*transfer.FixItem) {
+		items = append(items, *item)
+	}
+	page.Items = items
+	if a.fixes != nil {
+		page.Counts["accepted"], page.Counts["places"] = a.fixes.Accepted()
+	}
+	return page
+}
+
+// AcceptFix ticks one proposal, AcceptFixes every proposal that matches the filter.
+func (a *App) AcceptFix(index int, on bool) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.fixes == nil || index < 0 || index >= len(a.fixes.Items) {
+		return errors.New("Bản đối chiếu không còn hiệu lực.")
+	}
+	return a.accept([]*transfer.FixItem{&a.fixes.Items[index]}, on)
+}
+
+func (a *App) AcceptFixes(f Filter, on bool) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.accept(a.filterFixes(f), on)
+}
+
+func (a *App) accept(items []*transfer.FixItem, on bool) error {
+	if a.cancel != nil {
+		return errBusy
+	}
+	for _, item := range items {
+		item.Accepted = on && item.Applicable()
+	}
+	return nil
+}
+
+func (a *App) ApplyFixes() (*Outcome, error) {
+	a.mu.Lock()
+	plan := a.fixes
+	a.mu.Unlock()
+	if plan == nil {
+		return nil, errors.New("Hãy đối chiếu trước khi áp dụng.")
+	}
+	items, places := plan.Accepted()
+	backup, err := task(a, func(ctx context.Context) (string, error) {
+		return plan.Apply(ctx, a.client, filepath.Join(a.dir, "unity_backups"), a.progress, a.info)
+	})
+	if err != nil {
+		return &Outcome{Message: err.Error(), Stale: transfer.IsStale(err), Failed: true}, nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	clear(a.reviews)
+	// a.fixes stays, so the next comparison remembers what was left out. It cannot be
+	// applied twice: the target no longer has the reviewed content.
+	if plan.Upload {
+		return &Outcome{Message: fmt.Sprintf("Đã ghi %d bản sửa vào %d tab upload của %s.", items, places, plan.Title)}, nil
+	}
+	a.descPlan, a.duplicates, a.lengths, a.mapping = nil, nil, nil, nil
+	a.backup = backup
+	return &Outcome{Message: fmt.Sprintf("Đã ghi %d bản sửa vào %d asset. Mở lại Unity hoặc Refresh để nạp bản dịch.", items, places), Backup: true, Path: backup}, nil
 }
 
 // ---- updates -------------------------------------------------------------------------

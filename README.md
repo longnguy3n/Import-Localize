@@ -7,7 +7,7 @@
 | **Unity → Sheet** | `locale_<mã>.asset` | Tab `upload_<mã>`, tạo mới khi chưa có |
 | **Sheet → Unity** | Tab `export_<mã>` | `locale_<mã>.asset` |
 
-Từ bản 3.0, app viết bằng Go và chạy từ một file `Import_Localize.exe`. App không đọc hoặc ghi CSV và không nhận diện ngôn ngữ bản dịch.
+Từ bản 3.0, app viết bằng Go và chạy từ một file `Import_Localize.exe`. App không xuất CSV, chỉ đọc file bảng khi duyệt bản sửa, và không nhận diện ngôn ngữ bản dịch.
 
 ## Cách dùng
 
@@ -69,6 +69,27 @@ go build -tags demo -o build/demo.exe . ; ./build/demo.exe 8790 D:\ban-sao-asset
 
 App kiểm tra bản mới trên GitHub Releases khi mở và cài tại **Cài đặt → Cập nhật**. Bản Python từ v1.33.0 cập nhật thẳng lên bản Go. Bản phát hành phải có `Import_Localize_v<phiên bản>.zip` và `Import_Localize_v<phiên bản>.zip.sha256.txt`; có thể đăng bằng `publish_github_release.ps1`.
 
+## Duyệt bản sửa từ file
+
+Mở **Kiểm tra dữ liệu → Duyệt bản sửa từ file…** để xem các đề xuất do Claude hoặc người khác xuất ra trước khi ghi.
+
+1. Chọn đường dẫn file bản sửa. File chưa tồn tại cũng được; app tự đối chiếu khi file xuất hiện hoặc thay đổi. **Sao chép hướng dẫn cho Claude** chép định dạng và đường dẫn để dán vào đoạn chat review.
+2. Chọn nơi áp dụng: **Unity** (thư mục locale đang chọn) hoặc **Google Sheet** (tab `upload_<mã>` của bảng tính đang mở).
+3. Xem từng key **Thêm**, **Sửa** hoặc **Xóa** cùng nội dung trước và sau. Bỏ dấu ở mục không đồng ý, rồi bấm nút ghi.
+
+File là CSV hoặc TSV UTF-8 có dòng tiêu đề, hoặc JSON là một danh sách object cùng tên trường:
+
+| Cột | Nội dung |
+|---|---|
+| `language`, `term` | Mã ngôn ngữ và key. Bắt buộc |
+| `new` | Toàn bộ câu sau khi sửa. Bắt buộc, trừ khi xóa |
+| `action` | `change`, `add` hoặc `delete`. Có thể để trống khi sửa |
+| `current` | Nội dung mà bản sửa dựa vào, để phát hiện đích đã đổi |
+| `english`, `reason` | Câu gốc và lý do sửa |
+
+- Mục cần xem lại không được chọn sẵn: đích khác `current`, bản sửa làm lệch placeholder hoặc thẻ, key chưa có mà không ghi `add`. Key trùng khác nội dung, key lặp trong file và ngôn ngữ không có trong đích thì không ghi được.
+- App đọc lại đích ngay trước khi ghi và dừng nếu nội dung đã đổi. Ghi Unity có sao lưu và chỉ thay các key đã chọn. Ghi Sheet chỉ sửa các ô, dòng đã chọn; sau đó chạy **DG Dịch → Đồng bộ** trên Sheet.
+
 ## Kiểm tra mapping DG
 
 Mở **Kiểm tra dữ liệu → Kiểm tra mapping**. App đọc toàn bộ `locale_*.asset` trong thư mục Unity locale và đối chiếu với mapping.json đã chọn. Khi chưa có đường dẫn mapping đã lưu, app tìm `data/mapping.json` trong thư mục Unity. Nút **Chọn mapping.json…** cho phép dùng bộ quy tắc khác.
@@ -81,7 +102,7 @@ Mở **Kiểm tra dữ liệu → Kiểm tra mapping**. App đọc toàn bộ `l
 - Cột cuối tự giãn tới mép phải khi bảng còn khoảng trống. Giữ **Shift + cuộn chuột** để cuộn ngang; cuộn chuột bình thường để cuộn dọc.
 - Kết quả gộp theo key: mỗi key một dòng và **mỗi file đã chọn một cột tham chiếu**, theo đúng thứ tự danh sách, kể cả nhiều file cùng ngôn ngữ. Cuộn ngang để xem các cột còn lại. Ô có phát hiện được tô màu; cột cuối là mapping chuẩn/lý do. Lọc theo file vẫn giữ tham chiếu từ tất cả file khác. Nếu một file có nhiều ngôn ngữ hoặc nhiều bản ghi cùng key, ô của file đó hiển thị từng nội dung kèm ngôn ngữ/term. Phần chi tiết và tooltip giữ đầy đủ đường dẫn nguồn; phân biệt key không có trong file, file không đọc được và ô dịch trống.
 - Bản dịch được đối chiếu với `locale_en.asset` cùng thư mục theo key. File lỗi được báo riêng; thiếu nguồn, nhiều nghĩa, biến thể có điều kiện hoặc biến đổi ngữ pháp cần người xem lại.
-- Khớp thuật ngữ theo NFC, không phân biệt hoa/thường, giữ dấu, ranh giới từ và ưu tiên cụm dài. Alias chỉ dùng nhận diện nguồn; tag, placeholder và technical key được bảo vệ. Key là ngữ cảnh, không thay cả mô tả bằng tên. Có quy tắc key override và tên kỹ năng nâng cấp ` +`.
+- Khớp thuật ngữ theo NFC, không phân biệt hoa/thường, giữ dấu, ranh giới từ và ưu tiên cụm dài. Alias của ngôn ngữ đích được chấp nhận trong câu, còn nhãn đứng riêng phải khớp đúng tên chuẩn. Dạng bị loại của một thuật ngữ được bỏ qua khi đó là tên đúng của thuật ngữ khác trong cùng câu; tag, placeholder và technical key được bảo vệ. Key là ngữ cảnh, không thay cả mô tả bằng tên. Có quy tắc key override và tên kỹ năng nâng cấp ` +`.
 - **Sai mapping** là lỗi có đủ căn cứ. **Cần xem ngữ cảnh** chưa phải kết luận sai; câu không chứa nguyên văn thuật ngữ chuẩn có thể là biến đổi ngữ pháp hợp lệ. Ô chưa có mapping áp dụng không được coi là đã đúng. Đây là kiểm tra thuật ngữ theo dữ liệu mapping, không phải đánh giá toàn bộ chất lượng dịch hay suy luận nghĩa tự động.
 
 Chọn các key cần xử lý để thêm nhãn `Wrong mapping` vào Desc khi ghi lên Sheet. **Kiểm tra độ dài bản dịch…** có thể thêm nhãn `Text length` cho dòng vàng hoặc đỏ. App giữ các quyết định theo key và mã ngôn ngữ trong phiên hiện tại của bảng tính. Cả hai nhãn có thể cùng nằm trong Desc vốn có.

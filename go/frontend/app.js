@@ -1,5 +1,5 @@
 import {$, api, drag, el, grid, onBusy, reason, run, task} from './core.js';
-import {openChanges, openDesc, openDuplicates, openHelp, openLengths, openMapping, openMarks, openSettings} from './dialogs.js';
+import {openChanges, openDesc, openDuplicates, openFixes, openHelp, openLengths, openMapping, openMarks, openSettings} from './dialogs.js';
 
 // Each direction keeps its own preview, message and backup button.
 const views = {upload: {plan: null, status: '', backup: false}, download: {plan: null, status: '', backup: false}};
@@ -206,14 +206,14 @@ async function title() {
 // ---- wiring ---------------------------------------------------------------------------
 
 const app = {state: () => state, refresh, save, log, title};
-const openers = {marks: () => openMarks(() => refresh()), mapping: () => openMapping(app), lengths: () => openLengths(app), duplicates: () => openDuplicates(app), desc: () => openDesc(app)};
+const openers = {fixes: () => openFixes(app), marks: () => openMarks(() => refresh()), mapping: () => openMapping(app), lengths: () => openLengths(app), duplicates: () => openDuplicates(app), desc: () => openDesc(app)};
 for (const item of document.querySelectorAll('[data-open]')) item.onclick = async () => {
   $('checks').open = false;
   if (task.busy) return;
   await refresh();
   const name = item.dataset.open;
   if (item.disabled || name === 'lengths' && !state.settings.unity_folder) { say('Chọn thư mục Unity chứa các locale_*.asset trước.'); $('chooseFolder').focus(); return; }
-  if (name !== 'marks') log('INFO', {mapping: 'Kiểm tra mapping · Unity locale', lengths: 'Kiểm tra độ dài bản dịch', duplicates: 'Unity Locale — Kiểm tra và xóa duplicate key', desc: 'Gỡ Desc trong Unity'}[name]);
+  if (name !== 'marks') log('INFO', {fixes: 'Duyệt bản sửa từ file', mapping: 'Kiểm tra mapping · Unity locale', lengths: 'Kiểm tra độ dài bản dịch', duplicates: 'Unity Locale — Kiểm tra và xóa duplicate key', desc: 'Gỡ Desc trong Unity'}[name]);
   openers[name]();
 };
 const menus = [$('checks'), $('files'), $('folderMenu')];

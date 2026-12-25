@@ -115,3 +115,38 @@ func TestMarksReachDescOnce(t *testing.T) {
 		t.Error("đánh dấu sai")
 	}
 }
+
+func TestMappingAcceptsInflectionsAndOtherTermsWords(t *testing.T) {
+	entry := func(id, en, vi, de, alias, key, rejected string) string {
+		return `{"id":"dg.` + id + `","groups":["combat"],"translations":{"en":"` + en + `","vi":"` + vi + `","pt-BR":"x","de":"` + de + `"},"aliases":{"en":["` + en + `s"],"de":["` + alias +
+			`"]},"keys":["` + key + `","both"],"context_required":true,"variants":[],"rejected":[{"locale":"de","forms":["` + rejected + `"],"condition":"nghĩa khác"}]}`
+	}
+	source, err := os.ReadFile("testdata/mapping.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Replace(string(source), `"entries":[]`, `"entries":[`+entry("round.0000000001", "Round", "Vòng", "Runde", "Runden", "round", "Zug")+","+
+		entry("turn.0000000002", "Turn", "Lượt", "Zug", "Zuges", "turn", "Runde")+"]", 1)
+	path := filepath.Join(t.TempDir(), "mapping.json")
+	os.WriteFile(path, []byte(text), 0o644)
+	data, err := loadMapping(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := newIndex(data)
+	for _, c := range []struct{ key, source, text, want string }{
+		{"round", "for 2 rounds", "für 2 Runden", ""},
+		{"round", "for 2 rounds", "für 2 Zug", "review"},
+		{"both", "each round, on your turn", "jede Runde, am Ende des Zuges", ""},
+		{"round", "Round", "Runden", "wrong"}, // a label must match exactly
+	} {
+		found, _, _ := index.audit(mappingRecord{key: c.key, locale: "de", text: c.text}, "en", c.source, "")
+		got := ""
+		if len(found) > 0 {
+			got = found[0].status
+		}
+		if got != c.want {
+			t.Errorf("%q → %q: %v", c.source, c.text, found)
+		}
+	}
+}
