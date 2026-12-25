@@ -1,4 +1,4 @@
-import {$, api, ask, bar, baseName, button, dialog, el, fieldDiff, findKey, grid, grow, icon, iconButton, later, onBusy, option, reason, run, Selection, splitter, task, virtual} from './core.js';
+import {$, api, ask, bar, baseName, button, comment, dialog, el, fieldDiff, findKey, grid, grow, icon, iconButton, later, onBusy, option, reason, run, Selection, splitter, task, virtual} from './core.js';
 
 const searchBox = placeholder => el('input', {type: 'search', placeholder, title: placeholder.replace('…', '') + ' (Ctrl+F)'});
 const check = (text, onchange) => { const box = el('input', {type: 'checkbox', onchange}); return el('label', {class: 'check'}, box, ' ', text); };
@@ -92,7 +92,7 @@ export function openFixes(app) {
     if (selection.rows.size > 1) selection.rows = new Set([selection.current]);
     list.redraw(); show();
   });
-  const list = virtual('fixes', ['Áp dụng', 'Thay đổi', 'Ngôn ngữ', 'Key', 'Cần xem', 'Lý do sửa'], [84, 118, 90, 270, 230, 200], async offset => {
+  const list = virtual('fix-list', ['Áp dụng', 'Thay đổi', 'Ngôn ngữ', 'Key', 'Hiện tại', 'Sau khi sửa'], [84, 140, 90, 240, 220, 220], async offset => {
     const page = await api.Fixes(filter(offset));
     accepted = page.counts.accepted ?? 0; places = page.counts.places ?? 0;
     return page;
@@ -100,8 +100,11 @@ export function openFixes(app) {
     const usable = item.status !== 'error' && item.status !== 'unchanged';
     const box = el('input', {type: 'checkbox', checked: item.accepted, disabled: !usable || task.busy, tabIndex: -1, 'aria-label': 'Áp dụng ' + item.key, onclick: event => { event.stopPropagation(); accept(() => api.AcceptFix(item.index, box.checked)); }});
     const color = {error: 'removed', added: 'added', removed: 'removed', changed: 'changed', unchanged: 'unchanged'}[item.status];
-    return [el('td', {class: 'one tick'}, box), el('td', {class: 'one fill ' + color}, fixStates[item.status]), ...[item.language, item.key].map(text => el('td', {class: 'one', title: text}, text)),
-      el('td', {class: 'one' + (item.warning ? ' fill review' : ''), title: item.note}, item.note), el('td', {class: 'one', title: item.reason}, item.reason)];
+    const state = el('td', {class: 'one fill ' + (item.warning ? 'review' : color)}, fixStates[item.status] + (item.warning ? ' · Cần xem' : ''));
+    const texts = [item.language, item.key, item.before ?? '', item.after ?? ''].map(text => el('td', {class: 'one', title: text}, text));
+    if (item.note && (item.status !== 'unchanged' || item.after === null)) comment(state, () => el('p', {}, item.note));
+    if (item.reason) comment(texts[3], () => [el('b', {}, 'Lý do sửa'), el('p', {}, item.reason), item.after ? [el('b', {}, 'Sau khi sửa'), el('p', {}, item.after)] : null]);
+    return [el('td', {class: 'one tick'}, box), state, ...texts];
   }, selection);
   const pressed = list.onkeydown;
   list.onkeydown = event => {
@@ -204,36 +207,43 @@ export function openFixes(app) {
   compare();
 }
 
-// ---- pending marks ----------------------------------------------------------------
+// ---- Desc on the spreadsheet --------------------------------------------------------
 
-export function openMarks(changed) {
-  const search = searchBox('Tìm theo key, ngôn ngữ hoặc loại dấu…'), status = el('p');
-  let marks = [], shown = [];
-  const selection = new Selection(() => { list.redraw(); buttons(); });
-  const list = virtual('marks', ['Key', 'Ngôn ngữ', 'Loại dấu'], [400, 95, 135], async offset => ({total: shown.length, items: shown.slice(offset, offset + 200)}),
-    m => [m.key, m.locale, m.reason].map(text => el('td', {class: 'one', title: text}, text)), selection);
-  const buttons = () => { removeChosen.disabled = !selection.rows.size; removeShown.disabled = !shown.length; };
-  const filter = async () => {
-    const query = search.value.trim().toLocaleLowerCase('vi');
-    shown = marks.filter(m => [m.key, m.locale, m.reason].some(text => text.toLocaleLowerCase('vi').includes(query)));
-    status.textContent = marks.length ? `Đang hiện ${shown.length} / ${marks.length} dấu Desc` : 'Không còn dấu Desc chờ xuất.';
-    await list.refresh();
-    buttons();
+// sendDesc asks for the languages, then labels the selected findings on the upload_ tabs.
+// It resolves to the result text, or null when nothing was sent.
+async function sendDesc(app, request, label, show) {
+  let targets;
+  if (!app.state().settings.sheet_url) { show(0, 'Dán link Google Sheets trên màn hình chính trước.', true); return null; }
+  try { targets = await api.DescTargets(request); } catch (error) { show(0, reason(error), true); return null; }
+  if (!targets.length) { show(0, 'Các mục đã chọn không có phát hiện để gửi.', true); return null; }
+  const boxes = targets.map(t => el('input', {type: 'checkbox', checked: true, value: t.locale, onchange: () => count()}));
+  const total = () => targets.reduce((sum, t, i) => sum + (boxes[i].checked ? t.count : 0), 0);
+  const all = el('input', {type: 'checkbox', onchange: () => { for (const box of boxes) box.checked = all.checked; count(); }});
+  let locales = null, close;
+  const send = button('', () => { locales = boxes.filter(box => box.checked).map(box => box.value); close(); }, 'primary');
+  const count = () => {
+    const on = boxes.filter(box => box.checked).length;
+    all.checked = on === boxes.length; all.indeterminate = on > 0 && on < boxes.length;
+    send.disabled = !on;
+    send.textContent = `Gửi ${total()} Desc`;
   };
-  const remove = async items => {
-    try { marks = await api.RemoveMarks(items) ?? []; } catch (error) { status.textContent = reason(error); return; }
-    await filter();
-    changed();
-  };
-  const removeChosen = button('Gỡ dấu đã chọn', () => remove([...selection.rows].map(i => shown[i])));
-  const removeShown = button('Gỡ tất cả đang hiện', async () => {
-    if (await ask('Gỡ dấu Desc', `Gỡ ${shown.length} dấu đang hiện khỏi bản xuất của Sheet này?`, ['Có', 'Không'], 1) === 0) remove(shown);
+  await new Promise(resolve => {
+    dialog('Gửi Desc lên Sheet', [520, 420], shut => { close = shut; return [
+      el('p', {}, `Ghi “${label}” vào cột Desc của từng key trên tab upload_<mã>. Bản dịch và ghi chú khác trong Desc được giữ nguyên.`),
+      el('label', {class: 'check'}, all, el('b', {}, 'Tất cả ngôn ngữ')),
+      el('div', {class: 'viewer scroll grow choices'}, targets.map((t, i) => el('label', {class: 'check'}, boxes[i], `${t.locale} (${t.count})`))),
+      bar(grow(), send, button('Hủy', shut))]; }, {closed: resolve});
+    count();
+    send.focus();
   });
-  search.oninput = filter;
-  const node = dialog('Dấu Desc chờ xuất', [680, 460], close => [el('p', {}, 'Các dấu đã chọn để thêm vào Desc khi xuất dữ liệu cho Sheet hiện tại.'), search, list, status,
-    bar(removeChosen, removeShown, grow(), button('Đóng', close))]);
-  findKey(node, search);
-  api.Marks().then(value => { marks = value ?? []; filter(); });
+  if (!locales) return null;
+  let message = null;
+  await run(async () => { show(0, 'Đang gửi Desc lên Sheet…'); message = await api.SendDesc({...request, locales}); }, (percent, text, failed) => {
+    show(percent, text, failed);
+    if (failed) app.log('FAIL', text);
+  });
+  if (message) { show(100, message); app.log('SUCCESS', message); }
+  return message;
 }
 
 // ---- length check -------------------------------------------------------------------
@@ -246,22 +256,23 @@ export function openLengths(app) {
   const level = el('select', {'aria-label': 'Mức độ'}, option('', 'Tất cả mức độ'), Object.entries(levels).map(([code, name]) => option(code, name)));
   const language = el('select', {'aria-label': 'Ngôn ngữ'}, option('', 'Tất cả ngôn ngữ'));
   const search = searchBox('Tìm key hoặc nội dung…'), status = el('p', {role: 'status', class: 'pre'});
-  let ready = false, total = 0, turn = 0;
+  let ready = false, total = 0;
   const bound = () => Math.min(1000, Math.max(101, Math.round(Number(limit.value)) || 130));
   const filter = offset => ({status: level.value, locale: language.value, query: search.value, limit: bound(), offset});
   const selection = new Selection(() => { list.redraw(); actions(); });
-  const list = virtual('lengths', ['Mức độ', 'Key', 'Ngôn ngữ', 'Ký tự EN', 'Ký tự dịch', '% so với EN', 'Tiếng Anh', 'Bản dịch', 'Desc chờ xuất'], [150, 185, 84, 76, 78, 92, 210, 210, 115],
+  const list = virtual('lengths', ['Mức độ', 'Key', 'Ngôn ngữ', 'Ký tự EN', 'Ký tự dịch', '% so với EN', 'Tiếng Anh', 'Bản dịch'], [150, 185, 84, 76, 78, 92, 240, 240],
     offset => api.Lengths(filter(offset)), row => {
       const tip = `${row.key} · ${row.locale}\n${row.problem || levels[row.level]}\n\nEN\n${row.english}\n\n${row.locale}\n${row.translation}`;
-      const values = [row.problem || levels[row.level], row.key, row.locale, row.original, row.translated, row.problem ? '—' : (100 * row.translated / row.original).toFixed(1) + '%', row.english, row.translation, row.marked ? 'Text length' : ''];
-      return values.map((value, i) => el('td', {class: 'one' + (i ? '' : ' fill ' + levelColors[row.level]), title: tip}, String(value)));
+      const values = [levels[row.level], row.key, row.locale, row.original, row.translated, row.problem ? '—' : (100 * row.translated / row.original).toFixed(1) + '%', row.english, row.translation];
+      const cells = values.map((value, i) => el('td', {class: 'one' + (i ? '' : ' fill ' + levelColors[row.level]), title: tip}, String(value)));
+      if (row.problem) comment(cells[0], () => el('p', {}, row.problem));
+      return cells;
     }, selection);
-  const actions = later(async () => {
-    const mine = ++turn;
-    select.disabled = !total;
-    const [add, remove] = selection.rows.size && !task.busy ? await api.LengthActions(filter(0), selection.ranges()) : [false, false];
-    if (mine === turn) { mark.disabled = !add; unmark.disabled = !remove; }
-  }, 0);
+  const actions = () => {
+    select.disabled = task.busy || !total;
+    send.disabled = task.busy || !selection.rows.size;
+    send.textContent = `Gửi Desc lên Sheet (${selection.rows.size})…`;
+  };
   const show = async () => {
     if (!ready) return;
     const page = await list.refresh();
@@ -270,19 +281,10 @@ export function openLengths(app) {
     status.textContent = Object.entries(levels).map(([code, name]) => `${name} ${page.counts[code]}`).join(' · ') + ` · Đang hiện ${total} dòng`;
     actions();
   };
-  const set = async on => {
-    try {
-      const count = await api.MarkLengths(filter(0), selection.ranges(), on);
-      await list.refresh(true);
-      status.textContent = `${on ? 'Đã thêm' : 'Đã gỡ'} ${count} dấu Text length cho bản xuất.`;
-    } catch (error) { status.textContent = reason(error); }
-    actions();
-    app.refresh();
-  };
   const scan = () => run(async () => {
     ready = false;
     status.textContent = 'Đang đọc asset Unity…';
-    const count = await api.CheckLengths(bound()), before = language.value;
+    const count = await api.CheckLengths(), before = language.value;
     language.replaceChildren(option('', 'Tất cả ngôn ngữ'), ...(await api.LengthLocales()).map(code => option(code, code)));
     language.value = before;
     if (language.selectedIndex < 0) language.value = '';
@@ -291,17 +293,17 @@ export function openLengths(app) {
     app.log('INFO', `Đã kiểm tra độ dài ${count} cặp key/ngôn ngữ.`);
   }, (_, text, failed) => { status.textContent = text; if (failed) app.log('WARNING', text); });
   const again = button('Kiểm tra lại', scan), select = button('Chọn tất cả đang hiện', () => selection.all());
-  const mark = button('Đánh dấu Desc', () => set(true)), unmark = button('Gỡ dấu độ dài', () => set(false));
-  mark.title = 'Thêm Text length cho dòng đỏ hoặc vàng đã chọn khi ghi lên Sheet.';
-  select.disabled = mark.disabled = unmark.disabled = true;
+  const send = button('', () => sendDesc(app, {kind: 'length', filter: filter(0), ranges: selection.ranges()}, 'Text length', (_, text) => { status.textContent = text; }), 'primary');
+  send.title = 'Ghi Text length vào Desc trên Sheet cho dòng đỏ hoặc vàng đã chọn.';
+  actions();
   level.onchange = language.onchange = show;
   limit.oninput = search.oninput = later(show);
   let leaving = false;
-  const quiet = onBusy(on => { again.disabled = on; if (!on && leaving) node.close(); });
+  const quiet = onBusy(on => { again.disabled = limit.disabled = level.disabled = language.disabled = search.disabled = on; actions(); if (!on && leaving) node.close(); });
   const node = dialog('Kiểm tra độ dài bản dịch', [1120, 650], close => [
     bar(el('span', {}, 'Xanh ≤ 100% EN   ·   Vàng đến ngưỡng đỏ   ·   Đỏ khi vượt'), limit, '% EN', grow(), again),
     el('p', {}, 'So số ký tự theo cùng key. App bỏ qua thẻ định dạng thông dụng và tính mỗi placeholder như {0} là một ký tự.'),
-    bar(level, language, search), status, list, bar(select, mark, unmark, grow(), button('Đóng', close))],
+    bar(level, language, search), status, list, bar(select, grow(), send, button('Đóng', close))],
   {closing: () => { if (task.busy) { leaving = true; api.Stop(); } return !task.busy; }, closed: () => { quiet(); app.refresh(); }});
   findKey(node, search);
   scan();
@@ -327,31 +329,30 @@ export function openMapping(app) {
   const sources = bar('Mapping', path, pick);
   path.classList.add('grow');
   const scanButton = button('Kiểm tra mapping', () => scan(), 'primary'), stopButton = button('Dừng', () => stop(), 'danger');
-  const setup = el('div', {class: 'stack'}, el('p', {class: 'muted'}, 'Chọn key để đánh dấu Wrong mapping trong Desc khi ghi lên Sheet.'), bar(source, summary, grow(), stopButton, scanButton), sources, status, meter);
+  const setup = el('div', {class: 'stack'}, el('p', {class: 'muted'}, 'Trỏ vào ô có góc cam để xem lý do, bấm đúp để xem chi tiết. Chọn key rồi gửi Desc thẳng lên Sheet cho từng ngôn ngữ.'), bar(source, summary, grow(), stopButton, scanButton), sources, status, meter);
   const fit = button('Căn lại cột', () => { filesTable?.reset(); issuesTable?.reset(); }), zoom = button('Phóng to bảng', () => toggleFocus());
   zoom.title = 'Toàn màn hình riêng vùng đối chiếu; Esc để trở lại.';
   const selectShown = button('Chọn tất cả đang hiện', () => { order.forEach(key => chosen.add(key)); selected(); }), clear = button('Bỏ chọn hết', () => { chosen.clear(); selected(); });
   selectShown.title = 'Chọn các key đang hiển thị. Giữ Ctrl/Shift hoặc dùng ô tick để chọn từng nhóm.';
   const count = el('span', {class: 'grow'}), focusStop = button('Dừng kiểm tra', () => stop(), 'danger');
-  const unmark = button('Gỡ dấu Desc', () => set(false)), mark = button('', () => set(true), 'primary');
-  mark.title = 'Thêm Wrong mapping cho tất cả ngôn ngữ có phát hiện ở các key đã chọn.';
+  const send = button('', () => sendDesc(app, {kind: 'mapping', filter: criteria(0), keys: [...chosen]}, 'Wrong mapping', (percent, text) => { meter.value = percent; say(text); }), 'primary');
+  send.title = 'Ghi Wrong mapping vào Desc trên Sheet cho các phát hiện đang hiện của những key đã chọn.';
   const focusStatus = el('p', {class: 'pre', hidden: true});
-  const files = el('div', {class: 'list scroll'}), results = el('div', {class: 'list scroll', tabIndex: 0, title: 'Bấm đúp vào một key để xem chi tiết đối chiếu.'});
+  const files = el('div', {class: 'list scroll'}), results = el('div', {class: 'list scroll', tabIndex: 0, 'aria-label': 'Kết quả kiểm tra mapping'});
   const detail = el('div', {class: 'viewer scroll detail', hidden: true});
-  const showAll = button('Hiện tất cả file', () => { file = ''; renderFiles(); filter(); }), pending = button('', () => openMarks(async () => { await app.refresh(); filter(true); }));
+  const showAll = button('Hiện tất cả file', () => { file = ''; renderFiles(); filter(); });
   showAll.title = 'Bỏ bộ lọc file được chọn trong bảng tổng hợp phía trên.';
 
   const controls = () => {
     const on = task.busy;
-    for (const control of [pick, path, source, zoom, unmark, mark, clear, selectShown, pending, closeButton]) control.disabled = on;
+    for (const control of [pick, path, source, zoom, clear, selectShown, kind, search, closeButton]) control.disabled = on;
     scanButton.disabled = on || !app.state().files.length;
     stopButton.hidden = !on; focusStop.hidden = !on || !focus; meter.hidden = !on;
     selectShown.disabled ||= !order.length; clear.disabled ||= !chosen.size;
-    mark.disabled = unmark.disabled = on || !report || !chosen.size;
+    send.disabled = on || !report || !chosen.size;
     const hidden = [...chosen].filter(key => !order.includes(key)).length;
     count.textContent = `Đã chọn ${chosen.size} key` + (hidden ? ` · ${hidden} đang ẩn bởi bộ lọc` : '');
-    mark.textContent = `Đánh dấu Desc (${chosen.size})`;
-    pending.textContent = `Dấu Desc chờ xuất (${app.state().marks})…`;
+    send.textContent = `Gửi Desc lên Sheet (${chosen.size})…`;
     summary.textContent = `${names.length} asset · ${path.value ? baseName(path.value) : 'chưa chọn mapping'}`;
   };
   const renderFiles = () => {
@@ -359,7 +360,8 @@ export function openMapping(app) {
     const old = files.scrollTop;
     files.replaceChildren(filesTable = grid('mapping-files', ['Tệp nguồn (bấm để lọc)', 'Sai mapping', 'Cần xem ngữ cảnh', 'Đọc dữ liệu'], el('tbody', {}, rows.map(f =>
       el('tr', {class: f.name === file ? 'chosen' : '', onclick: () => { file = f.name === file ? '' : f.name; renderFiles(); filter(); }},
-        el('td', {class: 'one', title: f.path}, f.name), [report ? f.wrong : '', report ? f.review : '', report ? f.error || 'Đã đọc' : ''].map(text => el('td', {class: 'one'}, String(text)))))), [195, 122, 160, 540]));
+        el('td', {class: 'one', title: f.path}, f.name), [report ? f.wrong : '', report ? f.review : ''].map(text => el('td', {class: 'one'}, String(text))),
+        report && f.error ? comment(el('td', {class: 'one bad'}, 'Lỗi đọc file'), () => el('p', {}, f.error)) : el('td', {class: 'one'}, report ? 'Đã đọc' : '')))), [195, 122, 160, 540]));
     files.scrollTop = old;
   };
   const invalidate = () => {
@@ -389,7 +391,8 @@ export function openMapping(app) {
   const issueRow = (item, i) => {
     const fill = issues => !issues.length ? '' : issues.some(x => x.status === 'wrong') ? ' fill wrong' : ' fill review';
     const box = el('input', {type: 'checkbox', tabIndex: -1});
-    const reasons = [...new Set(item.issues.map(x => `${x.locale}: ${x.expected || '[Cần ngữ cảnh]'} — ${x.reason}`))].join('\n');
+    const why = issues => () => [...new Map(issues.map(x => [x.expected + '\n' + x.reason, x])).values()].map(x => [
+      el('b', {}, x.expected ? 'Mapping chuẩn: ' + x.expected : 'Cần xem ngữ cảnh'), el('p', {}, x.reason)]);
     const row = el('tr', {onclick: event => {
       if (event.target.cellIndex === 0 || event.target === box) { chosen.has(item.key) ? chosen.delete(item.key) : chosen.add(item.key); current = i; }
       else if (event.shiftKey && current >= 0) { order.forEach(key => chosen.delete(key)); for (let n = Math.min(current, i); n <= Math.max(current, i); n++) chosen.add(order[n]); }
@@ -398,9 +401,11 @@ export function openMapping(app) {
       selected();
     }, onmousedown: event => { if (event.shiftKey) event.preventDefault(); }, ondblclick: event => { if (event.target.cellIndex) openComparison(item); }},
     el('td', {class: 'tick'}, box), el('td', {class: 'text' + fill(item.issues)}, item.status === 'wrong' ? 'Sai mapping' : 'Cần xem ngữ cảnh'), el('td', {class: 'text'}, item.key),
-    el('td', {class: 'text', title: markText(item)}, item.marked.join(', ') || '—'),
-    report.files.map((f, n) => el('td', {class: 'text' + fill(item.issues.filter(x => x.file === f.name)), title: f.path}, cell(item.refs[n]) ?? (f.error ? '[Không đọc được file]' : '[Không có key trong file]'))),
-    el('td', {class: 'text'}, reasons));
+    report.files.map((f, n) => {
+      const issues = item.issues.filter(x => x.file === f.name);
+      const td = el('td', {class: 'text' + fill(issues), title: f.path}, cell(item.refs[n]) ?? (f.error ? '[Không đọc được file]' : '[Không có key trong file]'));
+      return issues.length ? comment(td, why(issues)) : td;
+    }));
     row.box = box; row.key = item.key;
     return row;
   };
@@ -408,7 +413,7 @@ export function openMapping(app) {
   const renderIssues = () => {
     current = -1;
     body = el('tbody', {}, loaded.map(issueRow));
-    results.replaceChildren(issuesTable = grid('mapping', ['Chọn', 'Trạng thái', 'Key', 'Desc khi xuất', ...report.files.map(f => f.name), 'Mapping chuẩn / Lý do'], body, [60, 130, 200, 130, ...report.files.map(() => 190), 480]));
+    results.replaceChildren(issuesTable = grid('mapping', ['Chọn', 'Trạng thái', 'Key', ...report.files.map(f => f.name)], body, [60, 130, 200, ...report.files.map(() => 190)]));
   };
   let loading = false;
   results.onscroll = async () => {
@@ -437,7 +442,6 @@ export function openMapping(app) {
     detail.hidden = !item || focus;
     controls();
   };
-  const markText = item => item.marked.length ? `Desc khi xuất: Wrong mapping (${item.marked.join(', ')})` : 'Chưa đánh dấu Wrong mapping.';
   const comparison = (item, full) => {
     const out = [];
     for (const issue of item.issues) {
@@ -445,7 +449,7 @@ export function openMapping(app) {
       if (issue.whole) out.push(el('p', {}, '− Nhãn hiện tại / + Mapping chuẩn'), fieldDiff(issue.actual, issue.expected, full));
       else out.push(el('p', {}, 'Mapping chuẩn: ' + issue.expected));
     }
-    const lines = [`Key: ${item.key}`, markText(item)];
+    const lines = [`Key: ${item.key}`];
     report.files.forEach((f, n) => {
       lines.push(`\n${f.path} — Tham chiếu`);
       for (const r of item.refs[n] ?? []) lines.push(`${r.locale} · Term ${r.position}\n${r.text || '[Ô trống]'}`);
@@ -478,15 +482,6 @@ export function openMapping(app) {
     await filter();
   };
   const stop = () => { say('Đang dừng kiểm tra…'); stopButton.disabled = true; api.Stop(); };
-  const set = async on => {
-    try {
-      const pairs = await api.MarkMapping([...chosen], on);
-      chosen.clear();
-      await app.refresh();
-      await filter(true);
-      say(`${on ? 'Đã đánh dấu' : 'Đã gỡ dấu'} Wrong mapping cho ${pairs} cặp key/ngôn ngữ của bản xuất.`);
-    } catch (error) { say(reason(error)); }
-  };
   const toggleFocus = () => {
     focus = !focus;
     for (const part of [setup, files, files.nextSibling, bottom]) part.hidden = focus;
@@ -497,10 +492,10 @@ export function openMapping(app) {
     selected();
   };
   const closeButton = button('Đóng', () => close());
-  const bottom = bar(showAll, pending, grow(), closeButton);
+  const bottom = bar(showAll, grow(), closeButton);
   const quiet = onBusy(on => { stopButton.disabled = false; meter.removeAttribute('value'); controls(); });
   let close;
-  const node = dialog('Kiểm tra mapping · Unity locale', [1180, 800], shut => { close = shut; return [setup, bar(kind, search, fit, zoom), bar(selectShown, clear, count, focusStop, unmark, mark), focusStatus, splitter(files, results, 170), detail, bottom]; },
+  const node = dialog('Kiểm tra mapping · Unity locale', [1180, 800], shut => { close = shut; return [setup, bar(kind, search, fit, zoom), bar(selectShown, clear, count, focusStop, send), focusStatus, splitter(files, results, 170), detail, bottom]; },
     {closing: () => { if (focus) { toggleFocus(); return false; } if (task.busy) { stop(); return false; } return true; },
       closed: () => { quiet(); path.value.trim() !== app.state().mapping ? app.save(() => api.SetMapping(path.value)) : app.refresh(); }});
   kind.onchange = () => filter(); search.oninput = later(() => filter());
@@ -634,44 +629,6 @@ export function openDuplicates(app) {
   scan();
 }
 
-// ---- Desc cleanup ----------------------------------------------------------------------------
-
-export function openDesc(app) {
-  const mode = el('select', {'aria-label': 'Phạm vi gỡ Desc'}, option('marks', 'Chỉ gỡ dấu mapping, ngôn ngữ và độ dài'), option('all', 'Xóa toàn bộ Desc, kể cả ghi chú'));
-  const status = el('p', {role: 'status', class: 'pre'}), total = app.state().files.length;
-  let edits = [], ready = false;
-  const selection = new Selection(() => list.redraw());
-  const list = virtual('desc', ['File Unity', 'Key', 'Desc hiện tại', 'Desc sau khi gỡ'], [150, 200, 260, 230], async offset => ({total: edits.length, items: edits.slice(offset, offset + 200)}),
-    e => [baseName(e.file), e.key, e.before, e.after].map(text => el('td', {class: 'one', title: text}, text.split('\n')[0] + (text.includes('\n') ? '…' : ''))), selection);
-  const show = (_, text, error) => { status.textContent = text; if (error) app.log('FAIL', text); };
-  const preview = async () => {
-    edits = []; ready = false; list.refresh();
-    status.textContent = 'Đang xem trước…';
-    let view;
-    if (!await run(async () => { view = await api.PreviewDesc(mode.value === 'marks'); }, show)) return;
-    edits = view.edits ?? []; ready = edits.length > 0;
-    await list.refresh();
-    status.textContent = ready ? `${edits.length} bản ghi sẽ đổi trong ${view.files}/${total} file Unity.` : `Đã kiểm tra ${total} file Unity. Không có Desc cần gỡ.`;
-    controls();
-  };
-  const write = async () => {
-    ready = false;
-    status.textContent = 'Đang sao lưu và gỡ Desc…';
-    let result;
-    if (!await run(async () => { result = await api.ApplyDesc(); }, show)) return;
-    backup.hidden = false;
-    status.textContent = `Đã gỡ Desc của ${edits.length} bản ghi. Bản sao lưu ở ${result.path}`;
-    app.log('SUCCESS', status.textContent);
-  };
-  const backup = button('Mở bản sao lưu', () => api.OpenBackup()), again = button('Xem trước', preview), apply = button('Gỡ Desc trong asset', write, 'primary');
-  backup.hidden = true;
-  mode.onchange = preview;
-  const controls = () => { mode.disabled = again.disabled = task.busy; apply.disabled = task.busy || !ready; };
-  const quiet = onBusy(controls);
-  dialog('Gỡ Desc trong Unity', [880, 480], () => [mode, list, status, bar(backup, grow(), again, apply)], {closing: () => !task.busy, closed: () => { quiet(); app.refresh(); }});
-  preview();
-}
-
 // ---- settings ----------------------------------------------------------------------------------
 
 const heading = (name, title, subtitle) => el('div', {class: 'heading'}, el('span', {class: 'tile big'}, icon(name)), el('div', {}, el('h1', {}, title), el('p', {class: 'muted'}, subtitle)));
@@ -789,9 +746,9 @@ Chọn *Unity* hoặc *Google Sheet*, bỏ dấu các mục không đồng ý r�
 # Ví dụ ghép mã pt-BR
 *locale_pt-BR.asset* ghi lên tab *upload_pt-BR* và nhận từ tab *export_pt-BR*. Tên file, cột dịch Portuguese (Brazil) và mLanguages.Code trong asset cùng chỉ mã pt-BR. Mỗi mã chỉ có một file và một tab cho mỗi chiều.
 # Kiểm tra dữ liệu
-Mở menu *Kiểm tra dữ liệu*. *Kiểm tra mapping* đọc toàn bộ locale_\u2217.asset trong thư mục Unity đã chọn và đối chiếu với mapping.json. *Kiểm tra key trùng trong asset…* tìm và xóa bản ghi trùng. *Gỡ Desc trong Unity…* dọn mô tả hoặc dấu cũ trong asset.
+Mở menu *Kiểm tra dữ liệu*. *Kiểm tra mapping* đọc toàn bộ locale_\u2217.asset trong thư mục Unity đã chọn và đối chiếu với mapping.json. *Kiểm tra key trùng trong asset…* tìm và xóa bản ghi trùng.
 Kiểm tra độ dài bản dịch đối chiếu các asset Unity với tiếng Anh theo key. Xanh là vừa hoặc ngắn hơn, vàng là dài hơn trong ngưỡng cho phép, đỏ là vượt ngưỡng. Ngưỡng đỏ mặc định là trên 130% độ dài tiếng Anh.
-Chọn dòng trong kết quả kiểm tra rồi bấm Đánh dấu Desc để thêm Wrong mapping hoặc Text length vào Desc của key và ngôn ngữ đó khi ghi lên Sheet. Mở Dấu Desc chờ xuất để xem hoặc gỡ dấu của bảng tính hiện tại.
+Chọn dòng trong kết quả kiểm tra, bấm *Gửi Desc lên Sheet* rồi chọn ngôn ngữ. App ghi Wrong mapping hoặc Text length thẳng vào cột Desc của tab upload_<mã>. Sau đó chạy DG Dịch → Đồng bộ trên Sheet. Lần ghi *Unity → Sheet* tiếp theo thay cả tab nên các Desc này tự mất.
 Mở *Cài đặt* để đăng nhập Google, chỉnh cách ghi dữ liệu hoặc cập nhật app. Ctrl+O trỏ vào thư mục Unity. Ctrl+L trỏ vào ô link. F1 mở hướng dẫn.`;
 
 export function openHelp() {

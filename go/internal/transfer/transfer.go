@@ -14,12 +14,10 @@ import (
 )
 
 type Request struct {
-	Upload      bool // Unity → Sheet; otherwise Sheet → Unity
-	Link        string
-	Folder      string
-	Option      string // RAW or USER_ENTERED
-	MappingPath string
-	Marks       *locale.Marks
+	Upload bool // Unity → Sheet; otherwise Sheet → Unity
+	Link   string
+	Folder string
+	Option string // RAW or USER_ENTERED
 }
 
 // Pair is one asset and its tab.
@@ -172,7 +170,7 @@ func parallel(ctx context.Context, n int, work func(i int) error) error {
 }
 
 func (p *Plan) compareUpload(ctx context.Context, assets []*locale.Asset, codes []string, matched []*sheets.Tab, grids map[int][][]string) error {
-	uploads, exported := make([]locale.Upload, len(assets)), make([]int, len(assets))
+	uploads, names, exported := make([]*locale.Table, len(assets)), make([]string, len(assets)), make([]int, len(assets))
 	err := parallel(ctx, len(assets), func(i int) error {
 		asset := assets[i]
 		name := ""
@@ -184,7 +182,7 @@ func (p *Plan) compareUpload(ctx context.Context, assets []*locale.Asset, codes 
 				return err
 			}
 		}
-		rows := asset.RowsWithMarks(p.Marks)
+		rows := asset.Rows()
 		if err := locale.CheckHeader(rows[0], codes[i], asset.Name(), asset.Languages[0].Name); err != nil {
 			return err
 		}
@@ -195,20 +193,17 @@ func (p *Plan) compareUpload(ctx context.Context, assets []*locale.Asset, codes 
 		if len(table.Rows) == 0 {
 			return fmt.Errorf("%s không có dòng dữ liệu để ghi lên %s.", asset.Name(), name)
 		}
-		uploads[i], exported[i] = locale.Upload{Tab: name, Table: table}, len(rows)-1
+		uploads[i], names[i], exported[i] = table, name, len(rows)-1
 		return nil
 	})
 	if err != nil {
 		return err
 	}
-	if err := locale.ClearVerifiedMarks(ctx, uploads, p.MappingPath, assets); err != nil {
-		return err
-	}
 	p.Pairs = make([]Pair, len(assets))
 	targets := make([]*sheets.Target, len(assets))
 	err = parallel(ctx, len(assets), func(i int) error {
-		asset, name := assets[i], uploads[i].Tab
-		target := &sheets.Target{Tab: sheets.Tab{Title: name}, Values: uploads[i].Table.All()}
+		asset, name := assets[i], names[i]
+		target := &sheets.Target{Tab: sheets.Tab{Title: name}, Values: uploads[i].All()}
 		pair := Pair{Asset: asset.Name(), Tab: name, Action: "create", Warnings: []string{}}
 		before := [][]string{target.Values[0]}
 		if tab := matched[i]; tab != nil {
@@ -240,6 +235,9 @@ func (p *Plan) compareUpload(ctx context.Context, assets []*locale.Asset, codes 
 				pair.Warnings = append(pair.Warnings, "Bản dịch không đổi; chỉ khác thứ tự dòng, cột hoặc dòng trống.")
 			}
 		}
+		if notes := countNotes(before) - countNotes(target.Values); notes > 0 {
+			pair.Warnings = append(pair.Warnings, fmt.Sprintf("Bỏ %d Desc đang có trên tab.", notes))
+		}
 		if removed := exported[i] - len(target.Values) + 1; removed > 0 {
 			pair.Warnings = append(pair.Warnings, fmt.Sprintf("Bỏ %d dòng trùng key.", removed))
 		}
@@ -255,6 +253,16 @@ func (p *Plan) compareUpload(ctx context.Context, assets []*locale.Asset, codes 
 		}
 	}
 	return err
+}
+
+func countNotes(rows [][]string) (count int) {
+	column := locale.DescColumn(rows[0])
+	for _, row := range rows[1:] {
+		if column >= 0 && column < len(row) && strings.TrimSpace(row[column]) != "" {
+			count++
+		}
+	}
+	return count
 }
 
 func (p *Plan) compareDownload(ctx context.Context, assets []*locale.Asset, codes []string, matched []*sheets.Tab, grids map[int][][]string) error {

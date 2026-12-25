@@ -331,17 +331,7 @@ func (p *FixPlan) Apply(ctx context.Context, client *sheets.Client, backups stri
 	for i, code := range codes {
 		patches[i] = p.places[code].patch(chosen[code])
 	}
-	progress.Report(10, "Đang kiểm tra lại các tab sắp ghi…")
-	book, err := client.Open(ctx, p.link, log)
-	if err != nil {
-		return "", err
-	}
-	progress.Report(40, fmt.Sprintf("Đang ghi bản sửa vào %d tab…", len(patches)))
-	if err := client.WritePatches(ctx, book, patches, log); err != nil {
-		return "", err
-	}
-	progress.Report(100, "Đã ghi bản sửa.")
-	return "", nil
+	return "", writePatches(ctx, client, p.link, patches, progress, log)
 }
 
 func (p *place) patch(items []*FixItem) *sheets.Patch {

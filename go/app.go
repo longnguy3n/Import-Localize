@@ -42,11 +42,9 @@ type App struct {
 	mu       sync.Mutex
 	settings config.Settings
 	cancel   context.CancelFunc
-	marks    map[string]*locale.Marks // per spreadsheet
 
 	reviews    map[bool]*review // by upload
 	fixes      *transfer.FixPlan
-	descPlan   *locale.Plan
 	duplicates *locale.DuplicateScan
 	lengths    []locale.LengthRow
 	mapping    *mappingView
@@ -63,7 +61,7 @@ type review struct {
 }
 
 func NewApp(dir string, h host) *App {
-	a := &App{host: h, dir: dir, settings: config.Load(filepath.Join(dir, "config.json")), marks: map[string]*locale.Marks{}, reviews: map[bool]*review{},
+	a := &App{host: h, dir: dir, settings: config.Load(filepath.Join(dir, "config.json")), reviews: map[bool]*review{},
 		updater: update.New(filepath.Join(dir, "updates"))}
 	a.client = sheets.NewClient(sheets.NewAuth(dir, h.OpenURL))
 	return a
@@ -124,7 +122,6 @@ type State struct {
 	Mapping     string          `json:"mapping"`
 	Files       []string        `json:"files"`
 	Issues      []string        `json:"issues"`
-	Marks       int             `json:"marks"`
 	ClientReady bool            `json:"clientReady"`
 	ClientText  string          `json:"clientText"`
 	Repository  string          `json:"repository"`
@@ -136,7 +133,7 @@ func (a *App) State() State {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s := State{Version: config.Version, Settings: a.settings, Mapping: a.settings.Mapping(), Files: []string{}, Issues: []string{},
-		Marks: len(a.currentMarks().List()), Planned: a.review() != nil}
+		Planned: a.review() != nil}
 	paths, issues := locale.ScanFolder(a.settings.UnityFolder)
 	for _, path := range paths {
 		s.Files = append(s.Files, filepath.Base(path))
@@ -166,12 +163,12 @@ func (a *App) change(edit func(s *config.Settings)) (State, error) {
 		a.fixes = nil
 	}
 	if a.settings.UnityFolder != before.UnityFolder || a.settings.MappingPath != before.MappingPath {
-		a.descPlan, a.duplicates, a.lengths, a.mapping = nil, nil, nil, nil
+		a.duplicates, a.lengths, a.mapping = nil, nil, nil
 	}
 	now := a.settings
 	if now.SheetURL != before.SheetURL || now.UnityFolder != before.UnityFolder {
 		clear(a.reviews)
-	} else if now.ValueInputOption != before.ValueInputOption || now.MappingPath != before.MappingPath {
+	} else if now.ValueInputOption != before.ValueInputOption {
 		delete(a.reviews, true) // only uploads use them
 	}
 	err := config.Save(filepath.Join(a.dir, "config.json"), a.settings)
@@ -331,8 +328,7 @@ func (a *App) Preview() (*PlanView, error) {
 		a.mu.Lock()
 		s := a.settings
 		delete(a.reviews, s.Direction == "upload")
-		request := transfer.Request{Upload: s.Direction == "upload", Link: s.SheetURL, Folder: s.UnityFolder, Option: s.ValueInputOption,
-			MappingPath: s.Mapping(), Marks: a.currentMarks().Snapshot(s.Mapping() == "")}
+		request := transfer.Request{Upload: s.Direction == "upload", Link: s.SheetURL, Folder: s.UnityFolder, Option: s.ValueInputOption}
 		a.mu.Unlock()
 		plan, err := transfer.Prepare(ctx, a.client, request, a.progress, a.info)
 		if err != nil {
@@ -428,46 +424,91 @@ func (a *App) PairChanges(pair int, f Filter) (Page, error) {
 	return pageOf(found, f.Offset, nil), nil
 }
 
-// ---- Desc marks ---------------------------------------------------------------
+// ---- Desc on the spreadsheet ----------------------------------------------------
 
-// currentMarks belong to the current spreadsheet. The caller holds the lock.
-func (a *App) currentMarks() *locale.Marks {
-	id, _ := sheets.SpreadsheetID(a.settings.SheetURL)
-	if a.marks[id] == nil {
-		if early := a.marks[""]; id != "" && early != nil { // marked before a link was entered
-			a.marks[id] = early
-			delete(a.marks, "")
-		} else {
-			a.marks[id] = locale.NewMarks()
-		}
-	}
-	return a.marks[id]
+// DescRequest is a selection of a check. Only findings its filter shows are meant.
+type DescRequest struct {
+	Kind    string   `json:"kind"` // mapping or length
+	Filter  Filter   `json:"filter"`
+	Keys    []string `json:"keys"`   // of the mapping check
+	Ranges  [][2]int `json:"ranges"` // of the length check: [from, to] in the filtered list
+	Locales []string `json:"locales"`
 }
 
-func (a *App) Marks() []locale.Mark {
+func (a *App) findings(r DescRequest) (label string, found []transfer.Finding, err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.currentMarks().List()
-}
-
-func (a *App) RemoveMarks(marks []locale.Mark) ([]locale.Mark, error) {
-	return a.setMarks(marks, false)
-}
-
-func (a *App) setMarks(marks []locale.Mark, on bool) ([]locale.Mark, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.cancel != nil {
-		return nil, errBusy
+	if r.Kind == "length" {
+		rows, _ := a.filterLengths(r.Filter)
+		for _, span := range r.Ranges {
+			for i := max(0, span[0]); i <= min(span[1], len(rows)-1); i++ {
+				if level := lengthLevel(rows[i], r.Filter.Limit); level == "red" || level == "yellow" {
+					found = append(found, transfer.Finding{Key: rows[i].Key, Locale: rows[i].Locale})
+				}
+			}
+		}
+		return transfer.TextLength, found, nil
 	}
-	current := a.currentMarks()
-	for _, mark := range marks {
-		if err := current.Set(mark.Locale, mark.Key, mark.Reason, on); err != nil {
-			return nil, err
+	if a.mapping == nil {
+		return "", nil, errors.New("Hãy kiểm tra mapping trước.")
+	}
+	paths, err := locale.AssetPaths(a.settings.UnityFolder)
+	if err != nil || len(paths)+1 != len(a.mapping.sources) || locale.CheckSources(a.mapping.sources) != nil {
+		return "", nil, errors.New("Mapping hoặc tệp nguồn đã thay đổi. Hãy kiểm tra lại.")
+	}
+	chosen, seen := map[string]bool{}, map[transfer.Finding]bool{}
+	for _, key := range r.Keys {
+		chosen[key] = true
+	}
+	for _, item := range a.mapping.keys {
+		for _, issue := range item.Issues {
+			f := transfer.Finding{Key: issue.Key, Locale: issue.Locale}
+			if chosen[item.Key] && r.Filter.shows(issue) && !seen[f] {
+				seen[f] = true
+				found = append(found, f)
+			}
 		}
 	}
-	delete(a.reviews, true)
-	return current.List(), nil
+	return transfer.WrongMapping, found, nil
+}
+
+func (f Filter) shows(i locale.MappingIssue) bool {
+	return (f.File == "" || i.File == f.File) && (f.Status == "" || i.Status == f.Status)
+}
+
+type LocaleCount struct {
+	Locale string `json:"locale"`
+	Count  int    `json:"count"`
+}
+
+// DescTargets counts the selected findings of each language.
+func (a *App) DescTargets(r DescRequest) ([]LocaleCount, error) {
+	_, found, err := a.findings(r)
+	counts, out := map[string]int{}, []LocaleCount{}
+	for _, f := range found {
+		counts[f.Locale]++
+	}
+	for _, code := range slices.Sorted(maps.Keys(counts)) {
+		out = append(out, LocaleCount{code, counts[code]})
+	}
+	return out, err
+}
+
+// SendDesc labels the selected findings on the upload_ tabs of the chosen languages.
+func (a *App) SendDesc(r DescRequest) (string, error) {
+	label, found, err := a.findings(r)
+	if err != nil {
+		return "", err
+	}
+	found = slices.DeleteFunc(found, func(f transfer.Finding) bool { return !slices.Contains(r.Locales, f.Locale) })
+	return task(a, func(ctx context.Context) (string, error) {
+		a.mu.Lock()
+		link := a.settings.SheetURL
+		delete(a.reviews, true) // the tabs are about to change
+		a.fixes = nil
+		a.mu.Unlock()
+		return transfer.SendDesc(ctx, a.client, link, label, found, a.progress, a.info)
+	})
 }
 
 // ---- length check ---------------------------------------------------------------
@@ -481,8 +522,7 @@ func (a *App) folder() (string, error) {
 	return a.settings.UnityFolder, nil
 }
 
-// CheckLengths also retires earlier warnings of texts that are now short enough.
-func (a *App) CheckLengths(limit int) (int, error) {
+func (a *App) CheckLengths() (int, error) {
 	return task(a, func(ctx context.Context) (int, error) {
 		folder, err := a.folder()
 		if err != nil {
@@ -495,21 +535,13 @@ func (a *App) CheckLengths(limit int) (int, error) {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.lengths = rows
-		marks := a.currentMarks()
-		for i := range rows {
-			if row := &rows[i]; lengthLevel(row, limit) == "green" && marks.Has(row.Locale, row.Key, locale.TextLength) {
-				marks.Set(row.Locale, row.Key, locale.TextLength, false)
-				delete(a.reviews, true)
-			}
-		}
 		return len(rows), nil
 	})
 }
 
 type LengthItem struct {
 	locale.LengthRow
-	Level  string `json:"level"`
-	Marked bool   `json:"marked"`
+	Level string `json:"level"`
 }
 
 var lengthLevels = []string{"red", "yellow", "green", "unknown"}
@@ -549,10 +581,10 @@ func (a *App) Lengths(f Filter) Page {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	found, counts := a.filterLengths(f)
-	marks, items := a.currentMarks(), []LengthItem{}
+	items := []LengthItem{}
 	offset := min(max(0, f.Offset), len(found))
 	for _, row := range found[offset:min(offset+200, len(found))] {
-		items = append(items, LengthItem{*row, lengthLevel(row, f.Limit), marks.Has(row.Locale, row.Key, locale.TextLength)})
+		items = append(items, LengthItem{*row, lengthLevel(row, f.Limit)})
 	}
 	return Page{len(found), items, counts}
 }
@@ -565,39 +597,6 @@ func (a *App) LengthLocales() []string {
 		seen[a.lengths[i].Locale] = true
 	}
 	return append([]string{}, slices.Sorted(maps.Keys(seen))...)
-}
-
-// changeableLengths returns the rows in ranges ([from, to], inclusive positions
-// in the filtered list) whose mark would change.
-func (a *App) changeableLengths(f Filter, ranges [][2]int, on bool) []locale.Mark {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	found, _ := a.filterLengths(f)
-	marks, out := a.currentMarks(), []locale.Mark{}
-	for _, r := range ranges {
-		for i := max(0, r[0]); i <= min(r[1], len(found)-1); i++ {
-			row := found[i]
-			level := lengthLevel(row, f.Limit)
-			if marks.Has(row.Locale, row.Key, locale.TextLength) != on && (!on || level == "red" || level == "yellow") {
-				out = append(out, locale.Mark{Key: row.Key, Locale: row.Locale, Reason: locale.TextLength})
-			}
-		}
-	}
-	return out
-}
-
-// LengthActions tells whether the selected rows can be marked and unmarked.
-func (a *App) LengthActions(f Filter, ranges [][2]int) []bool {
-	return []bool{len(a.changeableLengths(f, ranges, true)) > 0, len(a.changeableLengths(f, ranges, false)) > 0}
-}
-
-func (a *App) MarkLengths(f Filter, ranges [][2]int, on bool) (int, error) {
-	marks := a.changeableLengths(f, ranges, on)
-	if len(marks) == 0 {
-		return 0, nil
-	}
-	_, err := a.setMarks(marks, on)
-	return len(marks), err
 }
 
 // ---- mapping check ---------------------------------------------------------------
@@ -613,8 +612,7 @@ type mappingKey struct {
 	Key    string                `json:"key"`
 	Status string                `json:"status"`
 	Issues []locale.MappingIssue `json:"issues"`
-	Refs   [][]Reference         `json:"refs"`   // per file
-	Marked []string              `json:"marked"` // languages
+	Refs   [][]Reference         `json:"refs"` // per file
 }
 
 type MappingFile struct {
@@ -669,7 +667,7 @@ func (a *App) CheckMapping() (*MappingSummary, error) {
 		for _, asset := range assets {
 			view.sources[asset.Path] = asset.Original
 		}
-		if view.report, err = locale.AuditMapping(ctx, path, assets, locale.MappingOptions{}, a.progress); err != nil {
+		if view.report, err = locale.AuditMapping(ctx, path, assets, a.progress); err != nil {
 			return nil, err
 		}
 		if err := locale.CheckSources(view.sources); err != nil {
@@ -722,9 +720,6 @@ func (a *App) CheckMapping() (*MappingSummary, error) {
 		summary.Keys = len(view.keys)
 		a.mu.Lock()
 		a.mapping = view
-		if a.currentMarks().Reconcile(view.report) {
-			delete(a.reviews, true)
-		}
 		a.mu.Unlock()
 		return summary, nil
 	})
@@ -735,23 +730,16 @@ func (a *App) filterMapping(f Filter) []mappingKey {
 	if a.mapping == nil {
 		return found
 	}
-	marks := a.currentMarks()
 	for _, item := range a.mapping.keys {
 		match := slices.ContainsFunc(item.Issues, func(i locale.MappingIssue) bool {
-			return (f.File == "" || i.File == f.File) && (f.Status == "" || i.Status == f.Status)
+			return f.shows(i)
 		})
 		if !match {
 			continue
 		}
 		var texts []string
-		seen := map[string]bool{}
-		item.Marked = []string{}
 		for _, i := range item.Issues {
 			texts = append(texts, i.Key, i.Source, i.Actual, i.Expected, i.Reason)
-			if !seen[i.Locale] && marks.Has(i.Locale, i.Key, locale.WrongMapping) {
-				item.Marked = append(item.Marked, i.Locale)
-			}
-			seen[i.Locale] = true
 		}
 		for _, refs := range item.Refs {
 			for _, ref := range refs {
@@ -759,7 +747,6 @@ func (a *App) filterMapping(f Filter) []mappingKey {
 			}
 		}
 		if f.matches(texts...) {
-			slices.Sort(item.Marked)
 			found = append(found, item)
 		}
 	}
@@ -781,35 +768,6 @@ func (a *App) MappingKeys(f Filter) []string {
 		keys = append(keys, item.Key)
 	}
 	return keys
-}
-
-// MarkMapping marks every language with a finding for the given keys and
-// returns the number of key/language pairs.
-func (a *App) MarkMapping(keys []string, on bool) (int, error) {
-	a.mu.Lock()
-	if a.mapping == nil {
-		a.mu.Unlock()
-		return 0, errors.New("Hãy kiểm tra mapping trước.")
-	}
-	paths, err := locale.AssetPaths(a.settings.UnityFolder)
-	if err != nil || len(paths)+1 != len(a.mapping.sources) || locale.CheckSources(a.mapping.sources) != nil {
-		a.mu.Unlock()
-		return 0, errors.New("Mapping hoặc tệp nguồn đã thay đổi. Hãy kiểm tra lại.")
-	}
-	chosen, pairs := map[string]bool{}, map[locale.Mark]bool{}
-	for _, key := range keys {
-		chosen[key] = true
-	}
-	for _, item := range a.mapping.keys {
-		for _, issue := range item.Issues {
-			if chosen[item.Key] {
-				pairs[locale.Mark{Key: issue.Key, Locale: issue.Locale, Reason: locale.WrongMapping}] = true
-			}
-		}
-	}
-	a.mu.Unlock()
-	_, err = a.setMarks(slices.Collect(maps.Keys(pairs)), on)
-	return len(pairs), err
 }
 
 // ---- edits of local assets ---------------------------------------------------------
@@ -845,41 +803,6 @@ func (a *App) CleanDuplicates(choices map[int]int) (*Outcome, error) {
 	return a.edit("Xóa key trùng", plan)
 }
 
-type DescView struct {
-	Edits []locale.DescEdit `json:"edits"`
-	Files int               `json:"files"`
-}
-
-func (a *App) PreviewDesc(marksOnly bool) (*DescView, error) {
-	return task(a, func(ctx context.Context) (*DescView, error) {
-		a.mu.Lock()
-		a.descPlan = nil
-		a.mu.Unlock()
-		folder, err := a.folder()
-		if err != nil {
-			return nil, err
-		}
-		plan, edits, err := locale.CleanDescriptions(ctx, folder, marksOnly)
-		if err != nil {
-			return nil, err
-		}
-		a.mu.Lock()
-		a.descPlan = plan
-		a.mu.Unlock()
-		return &DescView{edits, len(plan.Changes)}, nil
-	})
-}
-
-func (a *App) ApplyDesc() (*Outcome, error) {
-	a.mu.Lock()
-	plan := a.descPlan
-	a.mu.Unlock()
-	if plan == nil || len(plan.Changes) == 0 {
-		return nil, errors.New("Hãy xem trước trước khi gỡ Desc.")
-	}
-	return a.edit("Gỡ Desc", plan)
-}
-
 // edit writes reviewed changes and forgets every review of the previous files.
 func (a *App) edit(name string, plan *locale.Plan) (*Outcome, error) {
 	backup, err := task(a, func(context.Context) (string, error) {
@@ -888,7 +811,7 @@ func (a *App) edit(name string, plan *locale.Plan) (*Outcome, error) {
 	a.mu.Lock()
 	clear(a.reviews)
 	a.fixes = nil
-	a.descPlan, a.duplicates, a.lengths, a.mapping = nil, nil, nil, nil
+	a.duplicates, a.lengths, a.mapping = nil, nil, nil
 	a.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -1088,7 +1011,7 @@ func (a *App) ApplyFixes() (*Outcome, error) {
 	if plan.Upload {
 		return &Outcome{Message: fmt.Sprintf("Đã ghi %d bản sửa vào %d tab upload của %s.", items, places, plan.Title)}, nil
 	}
-	a.descPlan, a.duplicates, a.lengths, a.mapping = nil, nil, nil, nil
+	a.duplicates, a.lengths, a.mapping = nil, nil, nil
 	a.backup = backup
 	return &Outcome{Message: fmt.Sprintf("Đã ghi %d bản sửa vào %d asset. Mở lại Unity hoặc Refresh để nạp bản dịch.", items, places), Backup: true, Path: backup}, nil
 }

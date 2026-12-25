@@ -352,3 +352,15 @@ func (a *Asset) Rows() [][]string {
 	}
 	return rows
 }
+
+func readFolder(ctx context.Context, folder string) ([]string, []*Asset, error) {
+	paths, err := AssetPaths(folder)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(paths) == 0 {
+		return nil, nil, fmt.Errorf("Không có file locale_*.asset trong %s.", folder)
+	}
+	assets, err := ReadAssets(ctx, paths)
+	return paths, assets, err
+}

@@ -68,8 +68,12 @@ func (p *Patch) requests() (out []any) {
 	// The spreadsheet's sync script replaces A1 with a formula once it has read an upload.
 	// A plain value there announces new content, exactly as a full upload does.
 	update(0, 0, [][]string{{p.Before[0][0]}})
-	for _, edit := range p.Cells {
-		update(edit.Row, edit.Column, [][]string{{edit.Text}})
+	for i := 0; i < len(p.Cells); { // neighbours below each other share one request
+		first, lines := p.Cells[i], [][]string{}
+		for ; i < len(p.Cells) && p.Cells[i].Column == first.Column && p.Cells[i].Row == first.Row+len(lines); i++ {
+			lines = append(lines, []string{p.Cells[i].Text})
+		}
+		update(first.Row, first.Column, lines)
 	}
 	if len(p.Append) > 0 {
 		if missing := len(p.Before) + len(p.Append) - p.Tab.Rows; missing > 0 {

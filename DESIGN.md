@@ -9,7 +9,7 @@ The application is an operating tool for moving localization between Unity local
 - Pair endpoints by their role and full locale code. Show the resolved pairs before applying Unity changes. A reordered list must still write to the same locale. Keep settings accessible from every idle view.
 - Retain all existing import/export semantics, confirmation dialogs and backup paths.
 - Show a concise summary first. Place lengthy instructions, advanced settings and detailed logs behind labeled disclosure controls. Errors reveal relevant detail automatically.
-- Distinguish pending Desc annotations from an applied export. Review decisions belong to the current spreadsheet session, language and key.
+- Desc labels go straight from a check to the spreadsheet. Ask for the languages first and report what was written, kept or missing.
 - Reserve the main accent for the next action. In Unity the emphasis changes from preview to apply only after a valid plan exists. Close/cancel remain neutral; stop/destructive actions are distinct.
 
 ## Visual system

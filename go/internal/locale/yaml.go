@@ -609,13 +609,6 @@ func renderScalar(label, value, newline string) string {
 	return strings.Join(lines, newline) + newline
 }
 
-// renderInline is an ASCII, single-line double quoted scalar.
-func renderInline(value string) string {
-	e := &emitter{}
-	e.scalar(value, int(^uint(0)>>1), false)
-	return strings.TrimPrefix(e.b.String(), " ")
-}
-
 // renderField formats a field; first marks the one carrying the list dash.
 func renderField(f field, first bool, newline string) string {
 	label := "  " + f.name + ":"

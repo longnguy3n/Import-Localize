@@ -187,6 +187,14 @@ func TextColumn(header []string) int {
 	return -1
 }
 
+// DescColumn finds the note column, or -1.
+func DescColumn(header []string) int {
+	return slices.IndexFunc(header, func(h string) bool {
+		name := pytext.Fold(pytext.Strip(h))
+		return name == "desc" || name == "description"
+	})
+}
+
 func declaredLanguage(header string) string {
 	token := pytext.Strip(strings.TrimPrefix(pytext.Strip(header), "$"))
 	if m := trailingCode.FindStringSubmatch(token); m != nil {

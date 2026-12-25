@@ -99,6 +99,44 @@ export function grid(name, titles, body, initial, paired) {
   return table;
 }
 
+// ---- comments --------------------------------------------------------------------
+
+// comment marks a cell with a corner, like a spreadsheet comment. Pointing at the cell
+// opens the text beside it, so a long explanation never stretches the row.
+const comments = new WeakMap();
+export function comment(cell, build) {
+  comments.set(cell, build);
+  cell.classList.add('noted');
+  cell.title = ''; // also hides the title of the row
+  return cell;
+}
+
+let popup, owner, waiting, next;
+const hideComment = () => { clearTimeout(waiting); popup?.remove(); popup = owner = next = undefined; };
+const showComment = (cell, y) => {
+  hideComment();
+  if (!cell.isConnected) return;
+  owner = cell;
+  popup = el('div', {class: 'comment scroll', role: 'tooltip', popover: 'manual'}, comments.get(cell)());
+  (cell.closest('dialog') ?? document.body).append(popup); // outside a modal dialog it could not be scrolled
+  popup.showPopover();
+  const at = cell.getBoundingClientRect(), size = popup.getBoundingClientRect(), fits = at.right + size.width <= innerWidth - 4;
+  popup.style.left = Math.max(4, fits ? at.right - 1 : at.left - size.width + 1) + 'px';
+  popup.style.top = Math.max(4, Math.min(Math.max(at.top, y - 40), innerHeight - size.height - 4)) + 'px';
+};
+document.addEventListener('pointerover', event => {
+  if (popup?.contains(event.target)) { clearTimeout(waiting); next = owner; return; }
+  const cell = event.buttons ? undefined : event.target.closest?.('.noted');
+  if (cell === next) return;
+  next = cell;
+  clearTimeout(waiting);
+  waiting = setTimeout(() => cell ? cell !== owner && showComment(cell, event.clientY) : hideComment(), cell ? 120 : 200);
+});
+document.addEventListener('pointerdown', event => { if (!popup?.contains(event.target)) hideComment(); });
+document.addEventListener('scroll', event => { if (popup && !popup.contains(event.target)) hideComment(); }, true);
+document.addEventListener('keydown', () => hideComment(), true);
+document.documentElement.addEventListener('pointerleave', hideComment);
+
 export function drag(event, handle, move, done) {
   if (event.button !== 0) return;
   event.preventDefault();

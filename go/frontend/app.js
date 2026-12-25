@@ -1,5 +1,5 @@
-import {$, api, drag, el, grid, onBusy, reason, run, task} from './core.js';
-import {openChanges, openDesc, openDuplicates, openFixes, openHelp, openLengths, openMapping, openMarks, openSettings} from './dialogs.js';
+import {$, api, comment, drag, el, grid, onBusy, reason, run, task} from './core.js';
+import {openChanges, openDuplicates, openFixes, openHelp, openLengths, openMapping, openSettings} from './dialogs.js';
 
 // Each direction keeps its own preview, message and backup button.
 const views = {upload: {plan: null, status: '', backup: false}, download: {plan: null, status: '', backup: false}};
@@ -99,9 +99,7 @@ function render() {
   $('chooseFolder').textContent = s.unity_folder ? 'Đổi…' : 'Chọn…';
   $('folderMenu').hidden = !s.unity_folder;
   $('folderIssues').textContent = state.issues[0] ?? '';
-  $('checks').firstElementChild.textContent = state.marks ? `Kiểm tra dữ liệu · ${state.marks} dấu Desc` : 'Kiểm tra dữ liệu';
-  document.querySelector('[data-open=marks]').textContent = `Dấu Desc chờ xuất (${state.marks})…`;
-  for (const name of ['duplicates', 'desc']) document.querySelector(`[data-open=${name}]`).disabled = !files || issues > 0;
+  document.querySelector('[data-open=duplicates]').disabled = !files || issues > 0;
   if (!$('status').textContent) say(hint());
   renderPlan();
   controls();
@@ -139,8 +137,8 @@ function renderPlan() {
     const [source, target] = plan.upload ? [pair.asset, pair.tab] : [pair.tab, pair.asset];
     const open = status => () => openChanges(i, source, target, pair.stats, status);
     const cell = (text, status, className) => el('td', {tabIndex: 0, onclick: open(status), onkeydown: e => { if (e.key === 'Enter') open(status)(); }}, className ? el('span', {class: 'chip ' + className}, text) : text);
-    return el('tr', {title: [`${source} → ${target}`, pair.summary, ...pair.warnings, 'Bấm hoặc nhấn Enter để xem chi tiết theo key.'].join('\n')},
-      cell(source, ''), cell(target, ''), cell(`${pair.stats.before} → ${pair.stats.after}`, ''), kinds.map(([status, field]) => cell(String(pair.stats[field]), status, status)));
+    return el('tr', {title: [`${source} → ${target}`, pair.summary, 'Bấm hoặc nhấn Enter để xem chi tiết theo key.'].join('\n')},
+      pair.warnings.length ? comment(cell(source, ''), () => pair.warnings.map(text => el('p', {}, text))) : cell(source, ''), cell(target, ''), cell(`${pair.stats.before} → ${pair.stats.after}`, ''), kinds.map(([status, field]) => cell(String(pair.stats[field]), status, status)));
   })), null, true));
 }
 
@@ -206,14 +204,14 @@ async function title() {
 // ---- wiring ---------------------------------------------------------------------------
 
 const app = {state: () => state, refresh, save, log, title};
-const openers = {fixes: () => openFixes(app), marks: () => openMarks(() => refresh()), mapping: () => openMapping(app), lengths: () => openLengths(app), duplicates: () => openDuplicates(app), desc: () => openDesc(app)};
+const openers = {fixes: () => openFixes(app), mapping: () => openMapping(app), lengths: () => openLengths(app), duplicates: () => openDuplicates(app)};
 for (const item of document.querySelectorAll('[data-open]')) item.onclick = async () => {
   $('checks').open = false;
   if (task.busy) return;
   await refresh();
   const name = item.dataset.open;
   if (item.disabled || name === 'lengths' && !state.settings.unity_folder) { say('Chọn thư mục Unity chứa các locale_*.asset trước.'); $('chooseFolder').focus(); return; }
-  if (name !== 'marks') log('INFO', {fixes: 'Duyệt bản sửa từ file', mapping: 'Kiểm tra mapping · Unity locale', lengths: 'Kiểm tra độ dài bản dịch', duplicates: 'Unity Locale — Kiểm tra và xóa duplicate key', desc: 'Gỡ Desc trong Unity'}[name]);
+  log('INFO', {fixes: 'Duyệt bản sửa từ file', mapping: 'Kiểm tra mapping · Unity locale', lengths: 'Kiểm tra độ dài bản dịch', duplicates: 'Unity Locale — Kiểm tra và xóa duplicate key'}[name]);
   openers[name]();
 };
 const menus = [$('checks'), $('files'), $('folderMenu')];

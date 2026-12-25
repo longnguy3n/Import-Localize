@@ -41,17 +41,6 @@ func TestReadsUnityScalars(t *testing.T) {
 	}
 }
 
-func TestCleanupEditsOnlyDescriptions(t *testing.T) {
-	dir := folder(t, sample)
-	plan, edits, err := CleanDescriptions(context.Background(), dir, true)
-	if err != nil || len(edits) != 1 || edits[0].After != "note" {
-		t.Fatal(edits, err)
-	}
-	if got, want := apply(t, dir, plan), strings.Replace(sample, "'note\r\n\r\n        Wrong mapping'", `"note"`, 1); got != want {
-		t.Errorf("%q", got)
-	}
-}
-
 func TestDuplicatesNeedAChoiceAndKeepOtherBytes(t *testing.T) {
 	dir := folder(t, sample)
 	scan, err := ScanDuplicates(context.Background(), dir)
@@ -99,20 +88,6 @@ func TestRefusesYamlItCannotPreserve(t *testing.T) {
 		if _, err := ReadAsset(filepath.Join(folder(t, strings.Replace(sample, "      Description: \r\n", bad, 1)), "locale_vi.asset")); err == nil {
 			t.Errorf("chấp nhận %q", bad)
 		}
-	}
-}
-
-func TestMarksReachDescOnce(t *testing.T) {
-	marks := NewMarks()
-	marks.Set("pt_BR", "k", TextLength, true)
-	marks.Set("pt-br", "k", WrongMapping, true)
-	rows := [][]string{{"Key", "Desc", "Portuguese [pt-BR]"}, {"k", "x\nText length", "t"}, {"other", "", "t"}}
-	out := marks.apply(rows, []string{"pt-br"})
-	if out[1][1] != "x\nText length\nWrong mapping" || out[2][1] != "" || rows[1][1] != "x\nText length" {
-		t.Errorf("%q", out)
-	}
-	if len(marks.List()) != 2 || marks.Set("vi", "k", "khác", true) == nil {
-		t.Error("đánh dấu sai")
 	}
 }
 

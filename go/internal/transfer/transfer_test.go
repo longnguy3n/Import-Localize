@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"importlocalize/internal/locale"
 	"importlocalize/internal/sheets"
 )
 
@@ -58,7 +57,7 @@ func (w *world) get(code string) string {
 }
 
 func (w *world) prepare(upload bool) (*Plan, error) {
-	return Prepare(context.Background(), w.client, Request{Upload: upload, Link: link, Folder: w.folder, Option: "RAW", Marks: locale.NewMarks()}, nil, nil)
+	return Prepare(context.Background(), w.client, Request{Upload: upload, Link: link, Folder: w.folder, Option: "RAW"}, nil, nil)
 }
 
 func (w *world) must(upload bool) *Plan {

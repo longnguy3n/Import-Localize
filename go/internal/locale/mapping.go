@@ -526,8 +526,6 @@ type mappingRecord struct {
 	key, locale, text string
 }
 
-type cellID struct{ locale, key, text string }
-
 type MappingIssue struct {
 	File     string `json:"file"`
 	Position int    `json:"position"`
@@ -548,13 +546,7 @@ type MappingReport struct {
 	Unmapped int               `json:"unmapped"`
 	Files    int               `json:"files"`
 
-	records  []mappingRecord
-	verified map[cellID]bool
-}
-
-type MappingOptions struct {
-	SkipUnmapped bool            // ignore assets whose language the mapping does not cover
-	Keys         map[string]bool // nil checks every key
+	records []mappingRecord
 }
 
 const noSource = "Thiếu bản nguồn English cùng thư mục/key; chưa đủ dữ liệu đối chiếu"
@@ -568,16 +560,13 @@ func (r *MappingReport) Locales() map[string]string {
 	return codes
 }
 
-func readRecords(asset *Asset, locales []string, options MappingOptions) ([]mappingRecord, error) {
+func readRecords(asset *Asset, locales []string) ([]mappingRecord, error) {
 	code, err := asset.CheckLanguage()
 	if err != nil {
 		return nil, err
 	}
 	at := slices.IndexFunc(locales, func(l string) bool { return pytext.Fold(l) == code })
 	if at < 0 {
-		if options.SkipUnmapped {
-			return nil, nil
-		}
 		return nil, fmt.Errorf("%s: mã %s chưa có trong mapping.locales.", asset.Name(), code)
 	}
 	var out []mappingRecord
@@ -586,7 +575,7 @@ func readRecords(asset *Asset, locales []string, options MappingOptions) ([]mapp
 			key = unescapeBreaks(key)
 			if key == "" {
 				err = fmt.Errorf("%s · Term %d: thiếu key.", asset.Name(), i+1)
-			} else if options.Keys == nil || options.Keys[key] {
+			} else {
 				out = append(out, mappingRecord{asset, i + 1, key, locales[at], unescapeBreaks(texts[0])})
 			}
 		})
@@ -594,17 +583,17 @@ func readRecords(asset *Asset, locales []string, options MappingOptions) ([]mapp
 	return out, err
 }
 
-func AuditMapping(ctx context.Context, mappingPath string, assets []*Asset, options MappingOptions, progress Progress) (*MappingReport, error) {
+func AuditMapping(ctx context.Context, mappingPath string, assets []*Asset, progress Progress) (*MappingReport, error) {
 	data, err := loadMapping(mappingPath)
 	if err != nil {
 		return nil, err
 	}
 	index := newIndex(data)
-	report := &MappingReport{Issues: []MappingIssue{}, Errors: map[string]string{}, Files: len(assets), verified: map[cellID]bool{}}
+	report := &MappingReport{Issues: []MappingIssue{}, Errors: map[string]string{}, Files: len(assets)}
 	type sourceID struct{ family, key, locale string }
 	sources := map[sourceID][]string{}
 	for _, asset := range assets {
-		records, err := readRecords(asset, data.Locales, options)
+		records, err := readRecords(asset, data.Locales)
 		if err != nil {
 			report.Errors[asset.Name()] = err.Error()
 			continue
@@ -685,24 +674,13 @@ func AuditMapping(ctx context.Context, mappingPath string, assets []*Asset, opti
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	unresolved := map[cellID]bool{}
-	for i, r := range results {
-		record := report.records[i]
-		id := cellID{record.locale, record.key, record.text}
+	for _, r := range results {
 		if r.checked {
 			report.Checked++
 		} else {
 			report.Unmapped++
 		}
-		if r.checked && r.issues == nil {
-			report.verified[id] = true
-		} else {
-			unresolved[id] = true
-		}
 		report.Issues = append(report.Issues, r.issues...)
-	}
-	for id := range unresolved {
-		delete(report.verified, id)
 	}
 	return report, nil
 }

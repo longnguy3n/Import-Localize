@@ -95,17 +95,20 @@ File là CSV hoặc TSV UTF-8 có dòng tiêu đề, hoặc JSON là một danh 
 Mở **Kiểm tra dữ liệu → Kiểm tra mapping**. App đọc toàn bộ `locale_*.asset` trong thư mục Unity locale và đối chiếu với mapping.json đã chọn. Khi chưa có đường dẫn mapping đã lưu, app tìm `data/mapping.json` trong thư mục Unity. Nút **Chọn mapping.json…** cho phép dùng bộ quy tắc khác.
 
 - Nhấn **Kiểm tra mapping** để chạy offline. Hỗ trợ hợp đồng DG v2 (`schema_version: 2.0.0`); schema được đóng gói cùng app. App chỉ đọc mapping hiện hành, không chạy script trong `support`/`code`, không dùng mapping pending hay báo cáo lịch sử làm quy tắc.
-- Bảng file hiển thị số phát hiện sai và số cần xem ngữ cảnh. Bấm file để lọc; bảng dưới chỉ rõ key, ngôn ngữ, mapping chuẩn và nội dung hiện tại. Chọn một dòng để xem đầy đủ nguồn và lý do. Có tìm kiếm, bộ lọc và nút hiện tất cả file.
+- Bảng file hiển thị số phát hiện sai và số cần xem ngữ cảnh. Bấm file để lọc; bảng dưới chỉ rõ key và nội dung hiện tại của từng file. Ô có góc cam chứa comment: trỏ vào để xem mapping chuẩn và lý do của riêng ô đó. Chọn một dòng để xem đầy đủ nguồn và lý do. Có tìm kiếm, bộ lọc và nút hiện tất cả file.
 - Kéo mép tiêu đề để chỉnh độ rộng cột. Văn bản dài tự xuống dòng trong cột. Hàng tự tăng chiều cao, giữ xuống dòng gốc; lọc kết quả không đặt lại độ rộng đã chỉnh.
 - Vạch dọc trên tiêu đề và đường lưới hiện rõ ở cả hai bảng; kéo vạch để đổi độ rộng, nhấp đúp để về độ rộng ban đầu. **Căn lại cột** khôi phục mọi cột của cả hai bảng. Bảng file chừa đủ chiều cao cho các hàng đầu, không dồn các tiêu đề sát nhau.
-- **Phóng to bảng** mở riêng vùng đối chiếu ra toàn màn hình, vẫn giữ tìm kiếm/bộ lọc, chọn key và nút đánh dấu **Desc**. Bấm **Thu gọn bảng (Esc)** hoặc nhấn Esc để trở lại cửa sổ và bố cục trước đó; độ rộng cột và dòng đang chọn được giữ. Có thể phóng lớn/thu nhỏ toàn cửa sổ bằng nút trên thanh tiêu đề.
+- **Phóng to bảng** mở riêng vùng đối chiếu ra toàn màn hình, vẫn giữ tìm kiếm/bộ lọc, chọn key và nút **Gửi Desc lên Sheet**. Bấm **Thu gọn bảng (Esc)** hoặc nhấn Esc để trở lại cửa sổ và bố cục trước đó; độ rộng cột và dòng đang chọn được giữ. Có thể phóng lớn/thu nhỏ toàn cửa sổ bằng nút trên thanh tiêu đề.
 - Cột cuối tự giãn tới mép phải khi bảng còn khoảng trống. Giữ **Shift + cuộn chuột** để cuộn ngang; cuộn chuột bình thường để cuộn dọc.
 - Kết quả gộp theo key: mỗi key một dòng và **mỗi file đã chọn một cột tham chiếu**, theo đúng thứ tự danh sách, kể cả nhiều file cùng ngôn ngữ. Cuộn ngang để xem các cột còn lại. Ô có phát hiện được tô màu; cột cuối là mapping chuẩn/lý do. Lọc theo file vẫn giữ tham chiếu từ tất cả file khác. Nếu một file có nhiều ngôn ngữ hoặc nhiều bản ghi cùng key, ô của file đó hiển thị từng nội dung kèm ngôn ngữ/term. Phần chi tiết và tooltip giữ đầy đủ đường dẫn nguồn; phân biệt key không có trong file, file không đọc được và ô dịch trống.
 - Bản dịch được đối chiếu với `locale_en.asset` cùng thư mục theo key. File lỗi được báo riêng; thiếu nguồn, nhiều nghĩa, biến thể có điều kiện hoặc biến đổi ngữ pháp cần người xem lại.
 - Khớp thuật ngữ theo NFC, không phân biệt hoa/thường, giữ dấu, ranh giới từ và ưu tiên cụm dài. Alias của ngôn ngữ đích được chấp nhận trong câu, còn nhãn đứng riêng phải khớp đúng tên chuẩn. Dạng bị loại của một thuật ngữ được bỏ qua khi đó là tên đúng của thuật ngữ khác trong cùng câu; tag, placeholder và technical key được bảo vệ. Key là ngữ cảnh, không thay cả mô tả bằng tên. Có quy tắc key override và tên kỹ năng nâng cấp ` +`.
 - **Sai mapping** là lỗi có đủ căn cứ. **Cần xem ngữ cảnh** chưa phải kết luận sai; câu không chứa nguyên văn thuật ngữ chuẩn có thể là biến đổi ngữ pháp hợp lệ. Ô chưa có mapping áp dụng không được coi là đã đúng. Đây là kiểm tra thuật ngữ theo dữ liệu mapping, không phải đánh giá toàn bộ chất lượng dịch hay suy luận nghĩa tự động.
 
-Chọn các key cần xử lý để thêm nhãn `Wrong mapping` vào Desc khi ghi lên Sheet. **Kiểm tra độ dài bản dịch…** có thể thêm nhãn `Text length` cho dòng vàng hoặc đỏ. App giữ các quyết định theo key và mã ngôn ngữ trong phiên hiện tại của bảng tính. Cả hai nhãn có thể cùng nằm trong Desc vốn có.
+Chọn các key cần xử lý, bấm **Gửi Desc lên Sheet** rồi chọn ngôn ngữ. App ghi `Wrong mapping` thẳng vào cột Desc của tab `upload_<mã>`, chỉ cho các phát hiện khớp bộ lọc đang chọn. **Kiểm tra độ dài bản dịch…** gửi `Text length` cho dòng vàng hoặc đỏ theo cùng cách. Sau đó chạy **DG Dịch → Đồng bộ** trên Sheet để cập nhật QA.
+
+- Script của Sheet chỉ nhận Desc có đúng một nhãn, nên nhãn mới thay nhãn cũ của app. Ô có ghi chú khác được giữ nguyên và báo lại số lượng.
+- App không lưu danh sách chờ. Lần ghi **Unity → Sheet** tiếp theo thay cả tab nên các Desc này tự mất; bản xem trước ghi rõ số Desc sẽ bỏ.
 
 ## Unity locale
 
