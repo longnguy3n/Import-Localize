@@ -1,14 +1,9 @@
-# Python
-__pycache__/
-*.py[cod]
+# Old Python environment
 .venv/
-venv/
 
 # Build
-build/
-dist/
-.pyinstaller/
-*.spec
+/go/build/
+*.syso
 
 # IDE
 .vscode/
@@ -28,7 +23,7 @@ config.json
 # Local build machine settings (may contain the path to OAuth Client)
 .build_config.json
 .build_resources/
-release/
+/release/
 
 # Auto-update staging
 updates/

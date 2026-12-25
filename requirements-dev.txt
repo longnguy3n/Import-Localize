@@ -1,4 +1,0 @@
--r requirements.txt
-PyInstaller>=6.8,<7
-Pillow>=10,<12
-pytest>=8,<10

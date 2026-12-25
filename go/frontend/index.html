@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="wails-options" content="noautoinject">
+<title>Import Localize</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <img src="logo.svg" alt="" width="40" height="40">
+  <div><h1>Import Localize</h1><p class="muted">Unity Locale · Google Sheets</p></div>
+  <span class="grow"></span>
+  <span id="version" class="muted"></span>
+  <button id="openSettings" class="ghost" title="Cài đặt Google OAuth" aria-label="Cài đặt"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06-2.83 2.83-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21h-4v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06-2.83-2.83.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3v-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06 2.83-2.83.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3h4v.09A1.65 1.65 0 0 0 15 4.6a1.65 1.65 0 0 0 1.82-.33l.06-.06 2.83 2.83-.06.06A1.65 1.65 0 0 0 19.32 9a1.65 1.65 0 0 0 1.51 1H21v4h-.09A1.65 1.65 0 0 0 19.4 15Z"/></svg></button>
+  <button id="openHelp" class="ghost" title="Hướng dẫn sử dụng (F1)" aria-label="Hướng dẫn"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.6 9a2.55 2.55 0 1 1 4.4 1.75c-.85.75-2 1.15-2 2.75"/><path d="M12 17h.01"/></svg></button>
+</header>
+<main>
+  <section class="card">
+    <div class="bar"><h2><label for="link">Bảng tính Google Sheets</label></h2><span class="grow"></span><button id="sheetSettings">Cài đặt Sheet…</button></div>
+    <div class="bar line"><input id="link" type="search" spellcheck="false" placeholder="Dán liên kết từ Google Sheets hoặc Drive">
+      <button id="openSheet"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3h7v7"/><path d="M10 14 21 3"/><path d="M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/></svg> Mở Sheet</button></div>
+    <p id="sheetInfo" class="muted"></p>
+  </section>
+  <section class="card">
+    <h2><label for="folder">Thư mục Unity locale</label></h2>
+    <div class="bar line"><input id="folder" type="text" readonly placeholder="Chưa chọn · locale_&lt;mã&gt;.asset">
+      <details id="files" class="menu" title="Xem kết quả quét thư mục Unity locale" hidden><summary></summary><div class="scroll"></div></details>
+      <span class="split"><button id="chooseFolder">Chọn…</button><details id="folderMenu" class="menu" hidden><summary aria-label="Tùy chọn thư mục"></summary><div><button id="clearFolder">Bỏ chọn thư mục</button></div></details></span><button id="rescan">Quét lại</button></div>
+    <div id="folderIssues" class="bad"></div>
+  </section>
+  <section class="card flow">
+    <div class="bar"><span class="tile"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 16.5c-1.5 1.5-1.5 3-1.5 4.5 1.5 0 3 0 4.5-1.5"/><path d="M9 15l-3-3c2.5-5.5 6.5-8.5 12-9 1 5.5-2 9.5-7.5 12Z"/><path d="M14 6l4 4"/><circle cx="14.5" cy="7.5" r="1.5"/></svg></span><h2>Google Sheets ↔ Unity</h2><span class="grow"></span>
+      <details id="checks" class="menu"><summary>Kiểm tra dữ liệu</summary><div>
+        <button data-open="marks">Dấu Desc chờ xuất…</button>
+        <button data-open="mapping">Kiểm tra mapping</button>
+        <button data-open="lengths">Kiểm tra độ dài bản dịch…</button>
+        <button data-open="duplicates">Kiểm tra key trùng trong asset…</button>
+        <button data-open="desc">Gỡ Desc trong Unity…</button>
+      </div></details>
+    </div>
+    <div class="segments" role="radiogroup" aria-label="Chiều chuyển dữ liệu">
+      <label><input type="radio" name="direction" value="upload"><span>Unity → Sheet</span></label>
+      <label><input type="radio" name="direction" value="download"><span>Sheet → Unity</span></label>
+    </div>
+    <div id="plan" class="scroll" hidden></div>
+    <p id="status" role="status"></p>
+    <div id="busy" hidden><progress id="bar" max="100"></progress></div>
+    <div class="bar">
+      <button id="preview">Xem trước</button>
+      <button id="apply" disabled></button>
+      <button id="stop" class="danger" hidden>Dừng</button>
+      <button id="backup" hidden>Mở bản sao lưu</button>
+    </div>
+  </section>
+  <div id="logHandle" class="handle"></div>
+  <section class="card" id="logCard">
+    <div class="bar"><span class="tile"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M12 15h5"/></svg></span>
+      <div class="grow"><h2>Nhật ký xử lý</h2><p id="lastLog" class="muted"></p></div>
+      <button id="clearLog" hidden>Xóa log</button>
+      <button id="toggleLog" class="fold" aria-expanded="false" aria-controls="log">Hiện nhật ký</button></div>
+    <div id="log" class="scroll" hidden></div>
+  </section>
+</main>
+<script src="/wails/ipc.js"></script>
+<script src="/wails/runtime.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>
