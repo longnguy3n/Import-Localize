@@ -44,18 +44,25 @@ type App struct {
 	cancel   context.CancelFunc
 	marks    map[string]*locale.Marks // per spreadsheet
 
-	plan       *transfer.Plan
+	reviews    map[bool]*review // by upload
 	descPlan   *locale.Plan
 	duplicates *locale.DuplicateScan
 	lengths    []locale.LengthRow
 	mapping    *mappingView
 	release    *update.Release
 	fresh      string // verified download of release
-	backup     string
+	backup     string // of the last edit
+}
+
+// review is the preview of one direction. It stays readable after it was applied.
+type review struct {
+	plan    *transfer.Plan
+	applied bool
+	backup  string
 }
 
 func NewApp(dir string, h host) *App {
-	a := &App{host: h, dir: dir, settings: config.Load(filepath.Join(dir, "config.json")), marks: map[string]*locale.Marks{},
+	a := &App{host: h, dir: dir, settings: config.Load(filepath.Join(dir, "config.json")), marks: map[string]*locale.Marks{}, reviews: map[bool]*review{},
 		updater: update.New(filepath.Join(dir, "updates"))}
 	a.client = sheets.NewClient(sheets.NewAuth(dir, h.OpenURL))
 	return a
@@ -121,14 +128,14 @@ type State struct {
 	ClientText  string          `json:"clientText"`
 	Repository  string          `json:"repository"`
 	SignedIn    bool            `json:"signedIn"`
-	Planned     bool            `json:"planned"` // the last preview can still be applied
+	Planned     bool            `json:"planned"` // the last preview of this direction is still valid
 }
 
 func (a *App) State() State {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	s := State{Version: config.Version, Settings: a.settings, Mapping: a.settings.Mapping(), Files: []string{}, Issues: []string{},
-		Marks: len(a.currentMarks().List()), Planned: a.plan != nil}
+		Marks: len(a.currentMarks().List()), Planned: a.review() != nil}
 	paths, issues := locale.ScanFolder(a.settings.UnityFolder)
 	for _, path := range paths {
 		s.Files = append(s.Files, filepath.Base(path))
@@ -142,6 +149,9 @@ func (a *App) State() State {
 	return s
 }
 
+// review returns the preview of the current direction. The caller holds the lock.
+func (a *App) review() *review { return a.reviews[a.settings.Direction == "upload"] }
+
 // change edits the settings, saves them and drops every review based on the old ones.
 func (a *App) change(edit func(s *config.Settings)) (State, error) {
 	a.mu.Lock()
@@ -154,7 +164,12 @@ func (a *App) change(edit func(s *config.Settings)) (State, error) {
 	if a.settings.UnityFolder != before.UnityFolder || a.settings.MappingPath != before.MappingPath {
 		a.descPlan, a.duplicates, a.lengths, a.mapping = nil, nil, nil, nil
 	}
-	a.plan = nil
+	now := a.settings
+	if now.SheetURL != before.SheetURL || now.UnityFolder != before.UnityFolder {
+		clear(a.reviews)
+	} else if now.ValueInputOption != before.ValueInputOption || now.MappingPath != before.MappingPath {
+		delete(a.reviews, true) // only uploads use them
+	}
 	err := config.Save(filepath.Join(a.dir, "config.json"), a.settings)
 	a.mu.Unlock()
 	if err != nil {
@@ -254,7 +269,10 @@ func (a *App) SignOut() (State, error) {
 		return a.State(), errBusy
 	}
 	err := a.client.Auth.SignOut()
-	state, saved := a.change(func(*config.Settings) {}) // the review belonged to the old account
+	a.mu.Lock()
+	clear(a.reviews) // they belonged to the old account
+	a.mu.Unlock()
+	state, saved := a.change(func(*config.Settings) {})
 	return state, errors.Join(err, saved)
 }
 
@@ -274,6 +292,16 @@ func (a *App) OpenSheet() error {
 }
 
 func (a *App) OpenBackup() error { return openFolder(a.backup) }
+
+// OpenTransferBackup opens the backup of the last write in this direction.
+func (a *App) OpenTransferBackup() error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if r := a.review(); r != nil && r.backup != "" {
+		return openFolder(r.backup)
+	}
+	return errors.New("Chưa có bản sao lưu.")
+}
 
 func (a *App) OpenConfigFolder() error { return openFolder(a.dir) }
 
@@ -297,7 +325,7 @@ func (a *App) Preview() (*PlanView, error) {
 	return task(a, func(ctx context.Context) (*PlanView, error) {
 		a.mu.Lock()
 		s := a.settings
-		a.plan = nil
+		delete(a.reviews, s.Direction == "upload")
 		request := transfer.Request{Upload: s.Direction == "upload", Link: s.SheetURL, Folder: s.UnityFolder, Option: s.ValueInputOption,
 			MappingPath: s.Mapping(), Marks: a.currentMarks().Snapshot(s.Mapping() == "")}
 		a.mu.Unlock()
@@ -306,7 +334,7 @@ func (a *App) Preview() (*PlanView, error) {
 			return nil, err
 		}
 		a.mu.Lock()
-		a.plan = plan
+		a.reviews[plan.Upload] = &review{plan: plan}
 		a.mu.Unlock()
 		return &PlanView{plan.Title, plan.Upload, plan.Changes(), plan.Pairs}, nil
 	})
@@ -322,33 +350,34 @@ type Outcome struct {
 
 func (a *App) Apply() (*Outcome, error) {
 	a.mu.Lock()
-	plan := a.plan
+	current := a.review()
 	a.mu.Unlock()
-	if plan == nil {
+	if current == nil || current.applied {
 		return nil, errors.New("Hãy xem trước trước khi ghi.")
 	}
+	plan := current.plan
 	backup, err := task(a, func(ctx context.Context) (string, error) {
 		return plan.Apply(ctx, a.client, filepath.Join(a.dir, "unity_backups"), a.progress, a.info)
 	})
 	if err != nil {
 		stale := transfer.IsStale(err)
 		if stale {
-			a.drop()
+			a.mu.Lock()
+			delete(a.reviews, plan.Upload)
+			a.mu.Unlock()
 		}
 		return &Outcome{Message: err.Error(), Stale: stale, Failed: true}, nil
 	}
-	a.drop()
-	a.backup = backup
+	a.mu.Lock()
+	current.applied, current.backup = true, backup
+	if !plan.Upload && plan.Changes() > 0 {
+		delete(a.reviews, true) // it compared the assets that were just replaced
+	}
+	a.mu.Unlock()
 	if plan.Upload {
 		return &Outcome{Message: fmt.Sprintf("Đã ghi %d tab.", plan.Changes())}, nil
 	}
 	return &Outcome{Message: fmt.Sprintf("Đã ghi %d asset. Mở lại Unity hoặc Refresh để nạp bản dịch.", plan.Changes()), Backup: true, Path: backup}, nil
-}
-
-func (a *App) drop() {
-	a.mu.Lock()
-	a.plan = nil
-	a.mu.Unlock()
 }
 
 // Page is one window of a filtered list. Counts describe the unfiltered list.
@@ -381,11 +410,12 @@ func (f Filter) matches(texts ...string) bool {
 func (a *App) PairChanges(pair int, f Filter) (Page, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.plan == nil || pair < 0 || pair >= len(a.plan.Pairs) {
+	current := a.review()
+	if current == nil || pair < 0 || pair >= len(current.plan.Pairs) {
 		return Page{}, errors.New("Bản xem trước không còn hiệu lực.")
 	}
 	found := []locale.KeyChange{}
-	for _, change := range a.plan.Pairs[pair].Stats.Details {
+	for _, change := range current.plan.Pairs[pair].Stats.Details {
 		if (f.Status == change.Status || f.Status == "" && change.Status != "unchanged") && f.matches(change.Key) {
 			found = append(found, change)
 		}
@@ -431,7 +461,7 @@ func (a *App) setMarks(marks []locale.Mark, on bool) ([]locale.Mark, error) {
 			return nil, err
 		}
 	}
-	a.plan = nil
+	delete(a.reviews, true)
 	return current.List(), nil
 }
 
@@ -464,7 +494,7 @@ func (a *App) CheckLengths(limit int) (int, error) {
 		for i := range rows {
 			if row := &rows[i]; lengthLevel(row, limit) == "green" && marks.Has(row.Locale, row.Key, locale.TextLength) {
 				marks.Set(row.Locale, row.Key, locale.TextLength, false)
-				a.plan = nil
+				delete(a.reviews, true)
 			}
 		}
 		return len(rows), nil
@@ -688,7 +718,7 @@ func (a *App) CheckMapping() (*MappingSummary, error) {
 		a.mu.Lock()
 		a.mapping = view
 		if a.currentMarks().Reconcile(view.report) {
-			a.plan = nil
+			delete(a.reviews, true)
 		}
 		a.mu.Unlock()
 		return summary, nil
@@ -851,7 +881,8 @@ func (a *App) edit(name string, plan *locale.Plan) (*Outcome, error) {
 		return plan.Apply(filepath.Join(a.dir, "unity_backups"), a.progress)
 	})
 	a.mu.Lock()
-	a.plan, a.descPlan, a.duplicates, a.lengths, a.mapping = nil, nil, nil, nil, nil
+	clear(a.reviews)
+	a.descPlan, a.duplicates, a.lengths, a.mapping = nil, nil, nil, nil
 	a.mu.Unlock()
 	if err != nil {
 		return nil, err

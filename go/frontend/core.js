@@ -61,26 +61,37 @@ export async function run(work, show) {
 
 // grid makes a table whose columns can be dragged. A chosen layout is remembered
 // per table name; a double click on a border restores the initial widths.
-export function grid(name, titles, body, initial) {
+// The last column takes the free space, so a dragged border follows the pointer.
+// With paired set, a border moves width between its two columns instead.
+export function grid(name, titles, body, initial, paired) {
   const heads = titles.map(title => el('th', {title}, title));
   const table = el('table', {class: 'grid'}, el('thead', {}, el('tr', {}, heads)), body);
   const key = `columns:${name}:${heads.length}`;
+  let layout;
   const use = widths => {
-    heads.forEach((head, i) => { head.style.width = widths ? widths[i] + 'px' : ''; });
-    table.style.width = widths ? widths.reduce((a, b) => a + b, 0) + 'px' : '';
+    const total = widths?.reduce((a, b) => a + b, 0);
+    heads.forEach((head, i) => { head.style.width = !widths ? '' : paired ? 100 * widths[i] / total + '%' : i < widths.length - 1 ? widths[i] + 'px' : ''; });
+    table.style.width = widths && !paired ? `max(100%, ${total}px)` : '';
+    layout = widths;
     table.classList.toggle('sized', Boolean(widths));
   };
   table.reset = () => { localStorage.removeItem(key); use(initial); };
   heads.forEach((head, i) => {
     const grip = el('span', {class: 'grip', title: 'Kéo để chỉnh cột. Nhấp đúp để về độ rộng ban đầu.'});
     grip.onpointerdown = event => {
-      const widths = heads.map(h => Math.round(h.getBoundingClientRect().width)), from = widths[i];
-      drag(event, grip, move => { widths[i] = Math.max(40, from + move.x); use(widths); }, () => {
+      const widths = heads.map(h => Math.round(h.getBoundingClientRect().width)), from = widths[i], after = widths[i + 1], last = widths.length - 1;
+      if (!paired && i < last && layout) widths[last] = layout[last];
+      drag(event, grip, move => {
+        const x = Math.max(40 - from, paired ? Math.min(after - 40, move.x) : move.x);
+        widths[i] = from + x;
+        if (paired) widths[i + 1] = after - x;
+        use(widths);
+      }, () => {
         if (widths[i] !== from) localStorage.setItem(key, JSON.stringify(widths));
       });
     };
     grip.ondblclick = table.reset;
-    head.append(grip);
+    if (!paired || i < heads.length - 1) head.append(grip);
   });
   let saved;
   try { saved = JSON.parse(localStorage.getItem(key)); } catch { /* use the initial widths */ }

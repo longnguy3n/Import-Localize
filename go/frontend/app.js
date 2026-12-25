@@ -1,10 +1,12 @@
 import {$, api, drag, el, grid, onBusy, reason, run, task} from './core.js';
 import {openChanges, openDesc, openDuplicates, openHelp, openLengths, openMapping, openMarks, openSettings} from './dialogs.js';
 
+// Each direction keeps its own preview, message and backup button.
+const views = {upload: {plan: null, status: '', backup: false}, download: {plan: null, status: '', backup: false}};
 let state, plan = null, operation = '', saving = Promise.resolve();
 
 const upload = () => state.settings.direct_direction === 'upload';
-const say = text => { $('status').textContent = text; };
+const say = text => { $('status').textContent = text; if (state) views[state.settings.direct_direction].status = text; };
 
 // ---- log ---------------------------------------------------------------------
 
@@ -28,6 +30,7 @@ function latest(level, text) {
 function expandLog(on) {
   $('log').hidden = $('clearLog').hidden = !on;
   $('lastLog').hidden = on;
+  document.body.classList.toggle('logging', on);
   $('logCard').classList.toggle('open', on);
   $('toggleLog').textContent = on ? 'Thu gọn nhật ký' : 'Hiện nhật ký';
   $('toggleLog').setAttribute('aria-expanded', on);
@@ -40,7 +43,9 @@ async function refresh(next) {
   const before = state;
   state = next ?? await api.State();
   const stale = before && (before.files.join() !== state.files.join() || before.issues.join() !== state.issues.join());
-  if (plan && operation === '' && !plan.done && (stale || !state.planned)) invalidate();
+  if (stale) forget();
+  open(state.settings.direct_direction);
+  if (plan && operation === '' && !state.planned) invalidate();
   render();
   return state;
 }
@@ -57,10 +62,29 @@ function hint() {
   return missing.join(' ') || 'Bấm Xem trước để đối chiếu dữ liệu trước khi ghi.';
 }
 
+// open shows what the given direction last displayed.
+function open(direction) {
+  const view = views[direction];
+  plan = view.plan;
+  $('status').textContent = view.status;
+  $('backup').hidden = !view.backup;
+}
+
+function keep(next, backup = false) {
+  const view = views[state.settings.direct_direction];
+  plan = view.plan = next;
+  view.backup = backup;
+  $('backup').hidden = !backup;
+}
+
 function invalidate() {
-  plan = null;
-  $('backup').hidden = true;
-  if (state) say(hint());
+  keep(null);
+  say(hint());
+}
+
+// forget drops both previews because their source or target changed.
+function forget() {
+  for (const view of Object.values(views)) Object.assign(view, {plan: null, status: '', backup: false});
 }
 
 function render() {
@@ -117,7 +141,7 @@ function renderPlan() {
     const cell = (text, status, className) => el('td', {tabIndex: 0, onclick: open(status), onkeydown: e => { if (e.key === 'Enter') open(status)(); }}, className ? el('span', {class: 'chip ' + className}, text) : text);
     return el('tr', {title: [`${source} → ${target}`, pair.summary, ...pair.warnings, 'Bấm hoặc nhấn Enter để xem chi tiết theo key.'].join('\n')},
       cell(source, ''), cell(target, ''), cell(`${pair.stats.before} → ${pair.stats.after}`, ''), kinds.map(([status, field]) => cell(String(pair.stats[field]), status, status)));
-  }))));
+  })), null, true));
 }
 
 function intent() {
@@ -147,7 +171,7 @@ async function perform(name, text, work) {
 }
 
 const preview = () => { invalidate(); renderPlan(); return perform('preview', 'Đang xác định bảng tính và ghép các tab…', async () => {
-  plan = await api.Preview();
+  keep(await api.Preview());
   log('SUCCESS', `Đã xem trước ${plan.pairs.length} cặp · ${plan.title}`);
   for (const pair of plan.pairs) log(pair.warnings.length ? 'WARNING' : 'INFO', [plan.upload ? `${pair.asset} → ${pair.tab}` : `${pair.tab} → ${pair.asset}`, pair.summary, ...pair.warnings].join(' · '));
   say(intent());
@@ -162,7 +186,7 @@ const apply = () => perform('apply', 'Đang ghi dữ liệu đã xem trước…
     return;
   }
   plan.done = true;
-  $('backup').hidden = !result.backup;
+  keep(plan, result.backup);
   say(result.message);
   log('SUCCESS', result.message);
 });
@@ -201,17 +225,16 @@ document.addEventListener('keydown', event => {
   const target = event.ctrlKey && {o: 'chooseFolder', l: 'link'}[event.key.toLowerCase()];
   if (target) { event.preventDefault(); $(target).focus(); }
 });
-const changed = action => { invalidate(); save(action); };
 let typed;
-const setLink = () => { clearTimeout(typed); if ($('link').value.trim() !== state.settings.sheet_url) { invalidate(); save(() => api.SetSheet($('link').value)).then(title); } };
+const setLink = () => { clearTimeout(typed); if ($('link').value.trim() !== state.settings.sheet_url) { forget(); save(() => api.SetSheet($('link').value)).then(title); } };
 $('link').oninput = () => { clearTimeout(typed); typed = setTimeout(setLink, 350); };
 $('link').onchange = setLink;
 $('chooseFolder').onclick = () => save(() => api.ChooseFolder());
-$('clearFolder').onclick = () => { $('folderMenu').open = false; changed(() => api.SetFolder('')); };
+$('clearFolder').onclick = () => { $('folderMenu').open = false; save(() => api.SetFolder('')); };
 $('rescan').onclick = () => refresh();
 $('openSheet').onclick = () => saving.then(() => api.OpenSheet()).catch(error => log('FAIL', reason(error)));
-$('backup').onclick = () => api.OpenBackup().catch(error => log('FAIL', reason(error)));
-for (const input of document.querySelectorAll('input[name=direction]')) input.onchange = () => changed(() => api.SetDirection(input.value));
+$('backup').onclick = () => api.OpenTransferBackup().catch(error => log('FAIL', reason(error)));
+for (const input of document.querySelectorAll('input[name=direction]')) input.onchange = () => save(() => api.SetDirection(input.value));
 $('preview').onclick = preview;
 $('apply').onclick = apply;
 $('stop').onclick = () => {
@@ -227,8 +250,8 @@ $('toggleLog').onclick = () => { const on = $('log').hidden; expandLog(on); api.
 $('clearLog').onclick = () => { $('log').replaceChildren(); latest('INFO', ''); };
 $('logHandle').onpointerdown = event => {
   if ($('log').hidden) return;
-  const from = $('logCard').getBoundingClientRect().height;
-  drag(event, $('logHandle'), move => { $('logCard').style.height = Math.min(innerHeight - 330, Math.max(140, from - move.y)) + 'px'; });
+  const from = $('logCard').getBoundingClientRect().height, room = innerHeight - document.querySelector('.flow').getBoundingClientRect().top - 232;
+  drag(event, $('logHandle'), move => { $('logCard').style.height = Math.max(140, Math.min(room, from - move.y)) + 'px'; });
 };
 
 window.runtime.EventsOn('progress', ({percent, text}) => task.onProgress?.(percent, text));
